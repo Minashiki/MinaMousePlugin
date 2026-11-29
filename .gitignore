@@ -1,0 +1,19 @@
+# 本地文档：所有 Docs 目录（含 PLAN.md、WORKFLOW.md）只在本地保留
+Docs/
+docs/
+tasks/handover_*.md
+
+# macOS
+.DS_Store
+
+# Swift / 构建产物
+.build/
+.swiftpm/
+build/
+dist/
+*.app
+DerivedData/
+
+# 产物、日志
+outputs/
+*.log
