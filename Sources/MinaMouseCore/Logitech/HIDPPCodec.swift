@@ -13,6 +13,7 @@ public struct HIDPPFeatureFunction: Hashable, Sendable {
 public enum HIDPPError: Error, Equatable, Sendable, LocalizedError {
     case disallowedCommand(featureID: UInt16, function: UInt8)
     case featureIndexMismatch(featureID: UInt16, expectedFeatIdx: UInt8?, actualFeatIdx: UInt8, reason: String)
+    case featureUnsupported(featureID: UInt16)
     case invalidSWID(UInt8)
     case invalidFunction(UInt8)
     case malformedPacket(String)
@@ -20,14 +21,38 @@ public enum HIDPPError: Error, Equatable, Sendable, LocalizedError {
     case hidpp20Error(code: UInt8, name: String)
     case timeout
     case transportFailure(String)
+    case writeNotPermitted(featureID: UInt16, function: UInt8)
+    case dpiCurrentNotRead(devIdx: UInt8, sensor: UInt8)
+    case dpiRangeNotLoaded(devIdx: UInt8, sensor: UInt8, direction: UInt8)
+    case dpiOutOfRange(value: Int, direction: UInt8)
+    case dpiStepMisaligned(value: Int, step: Int, rangeStart: Int, direction: UInt8)
+    case dpiIndexOutOfRange(index: Int)
+    case dpiIndexModeNotRead(devIdx: UInt8)
+    case dpiIndexModeNotOnboard(devIdx: UInt8, modeRaw: UInt8)
+    case dpiIndexNotRead(devIdx: UInt8)
+    case dpiIndexUnchanged(index: UInt8)
+    case dpiIndexReadbackMismatch(requested: Int, actual: Int)
+    case deviceRejectedWrite(
+        code: UInt8,
+        name: String,
+        onboardMode: OnboardMode?,
+        onboardModeRaw: UInt8?,
+        suggestHostMode: Bool
+    )
+    case onboardSectorNotAllowed(sector: UInt16)
+    case onboardOffsetOutOfRange(offset: Int, sectorSize: Int)
+    case onboardOffsetMisaligned(offset: Int)
+    case onboardReadBudgetExceeded(completedReads: Int, sector: UInt16, offset: Int)
 
     public var errorDescription: String? {
         switch self {
         case let .disallowedCommand(featureID, function):
-            return "Disallowed HID++ command: feature \(HexFormat.hex16(featureID)) fn\(function) is not in the M1 read-only whitelist"
+            return "Disallowed HID++ command: feature \(HexFormat.hex16(featureID)) fn\(function) is not in the command whitelist"
         case let .featureIndexMismatch(featureID, expected, actual, reason):
             let expStr = expected.map { HexFormat.hex8($0) } ?? "unresolved"
             return "Feature index mismatch for \(HexFormat.hex16(featureID)): expected \(expStr), got \(HexFormat.hex8(actual)) (\(reason))"
+        case let .featureUnsupported(featureID):
+            return "Feature \(HexFormat.hex16(featureID)) is not present on this device"
         case let .invalidSWID(swid):
             return "Invalid SWID \(swid): must be in 1...15"
         case let .invalidFunction(fn):
@@ -39,28 +64,118 @@ public enum HIDPPError: Error, Equatable, Sendable, LocalizedError {
         case let .hidpp20Error(code, name):
             return "HID++ 2.0 error \(HexFormat.hex8(code)) (\(name))"
         case .timeout:
-            return "HID++ request timed out"
+            return "HID++ request timed out (the mouse may be asleep; move it and retry)"
         case let .transportFailure(msg):
             return "HID transport failure: \(msg)"
+        case let .writeNotPermitted(featureID, function):
+            return "Write not permitted for feature \(HexFormat.hex16(featureID)) fn\(function)"
+        case let .dpiCurrentNotRead(devIdx, sensor):
+            return "Refusing DPI write on devIdx \(HexFormat.hex8(devIdx)) sensor \(sensor): current DPI has not been read"
+        case let .dpiRangeNotLoaded(devIdx, sensor, direction):
+            return "Refusing DPI write on devIdx \(HexFormat.hex8(devIdx)) sensor \(sensor) direction \(direction): DPI range has not been read"
+        case let .dpiOutOfRange(value, direction):
+            return "DPI \(value) is outside the device range for direction \(direction)"
+        case let .dpiStepMisaligned(value, step, rangeStart, direction):
+            return "DPI \(value) is not aligned to step \(step) from \(rangeStart) on direction \(direction)"
+        case let .dpiIndexOutOfRange(index):
+            return "DPI index \(index) is outside 0...4"
+        case let .dpiIndexModeNotRead(devIdx):
+            return "Refusing DPI index write on devIdx \(HexFormat.hex8(devIdx)): onboard mode has not been read"
+        case let .dpiIndexModeNotOnboard(devIdx, modeRaw):
+            return "Refusing DPI index write on devIdx \(HexFormat.hex8(devIdx)): onboard mode \(HexFormat.hex8(modeRaw)) is not onboard (0x01)"
+        case let .dpiIndexNotRead(devIdx):
+            return "Refusing DPI index write on devIdx \(HexFormat.hex8(devIdx)): current DPI index has not been read"
+        case let .dpiIndexUnchanged(index):
+            return "已经是第 \(index) 档"
+        case let .dpiIndexReadbackMismatch(requested, actual):
+            return "读回的档位序号是 \(actual)，请求的是 \(requested)"
+        case let .deviceRejectedWrite(code, _, mode, _, suggestHostMode):
+            let modeName = mode?.rawValue ?? "unknown"
+            if suggestHostMode && mode == .onboard {
+                return "设备拒绝（HID++ \(HexFormat.hex8(code))）；当前板载模式 \(modeName)，主机设置的 DPI 可能需要先切换到主机模式"
+            }
+            return "设备拒绝（HID++ \(HexFormat.hex8(code))）；当前板载模式 \(modeName)"
+        case let .onboardSectorNotAllowed(sector):
+            return "Refusing onboard memory read: sector \(HexFormat.hex16(sector)) is not the profile directory or a directory entry"
+        case let .onboardOffsetOutOfRange(offset, sectorSize):
+            return "Refusing onboard memory read: the 16-byte read window at offset \(offset) extends outside sector size \(sectorSize)"
+        case let .onboardOffsetMisaligned(offset):
+            return "Refusing onboard memory read: offset \(offset) is not aligned to 16 bytes"
+        case let .onboardReadBudgetExceeded(completedReads, sector, offset):
+            return "Stopped onboard memory read after \(completedReads) reads; next read would be sector \(HexFormat.hex16(sector)) offset \(offset)"
         }
     }
 }
 
+public enum HIDPPAccess: String, Sendable, Equatable, Codable {
+    case read
+    case write
+}
+
+public struct HIDPPWhitelistEntry: Hashable, Sendable {
+    public let featureID: UInt16
+    public let function: UInt8
+    public let access: HIDPPAccess
+    public let name: String
+
+    public init(featureID: UInt16, function: UInt8, access: HIDPPAccess, name: String) {
+        self.featureID = featureID
+        self.function = function
+        self.access = access
+        self.name = name
+    }
+}
+
+/// Explicit permission for one whitelisted write.
+/// `.dpiSet` authorizes only `0x2202` fn6. `.dpiIndexSet` authorizes only `0x8100` fn12.
+/// Internal: tests use `@testable import`, and the CLI only calls `LogitechMouseDriver`.
+struct HIDPPWritePermit: Hashable, Sendable {
+    let featureID: UInt16
+    let function: UInt8
+
+    static let dpiSet = HIDPPWritePermit(featureID: 0x2202, function: 6)
+    static let dpiIndexSet = HIDPPWritePermit(featureID: 0x8100, function: 12)
+}
+
 public enum HIDPPWhitelist {
-    public static let allowedFunctions: Set<HIDPPFeatureFunction> = [
-        HIDPPFeatureFunction(featureID: 0x0000, function: 0), // IRoot.getFeature
-        HIDPPFeatureFunction(featureID: 0x0000, function: 1), // IRoot.getProtocolVersion
-        HIDPPFeatureFunction(featureID: 0x0001, function: 0), // IFeatureSet.getCount
-        HIDPPFeatureFunction(featureID: 0x0001, function: 1), // IFeatureSet.getFeatureID
-        HIDPPFeatureFunction(featureID: 0x0005, function: 0), // IDeviceName.getCount
-        HIDPPFeatureFunction(featureID: 0x0005, function: 1), // IDeviceName.getDeviceName
-        HIDPPFeatureFunction(featureID: 0x0005, function: 2), // IDeviceName.getDeviceType
+    /// M1 reads plus the M2 commands that have a public source.
+    /// `0x1004` fn0 and `0x2202` fn0 are omitted: neither Solaar nor libratbag
+    /// implements them, and the driver does not send them.
+    public static let entries: [HIDPPWhitelistEntry] = [
+        HIDPPWhitelistEntry(featureID: 0x0000, function: 0, access: .read, name: "IRoot.getFeature"),
+        HIDPPWhitelistEntry(featureID: 0x0000, function: 1, access: .read, name: "IRoot.getProtocolVersion"),
+        HIDPPWhitelistEntry(featureID: 0x0001, function: 0, access: .read, name: "IFeatureSet.getCount"),
+        HIDPPWhitelistEntry(featureID: 0x0001, function: 1, access: .read, name: "IFeatureSet.getFeatureID"),
+        HIDPPWhitelistEntry(featureID: 0x0005, function: 0, access: .read, name: "IDeviceName.getCount"),
+        HIDPPWhitelistEntry(featureID: 0x0005, function: 1, access: .read, name: "IDeviceName.getDeviceName"),
+        HIDPPWhitelistEntry(featureID: 0x0005, function: 2, access: .read, name: "IDeviceName.getDeviceType"),
+        HIDPPWhitelistEntry(featureID: 0x1004, function: 1, access: .read, name: "UnifiedBattery.getStatus"),
+        HIDPPWhitelistEntry(featureID: 0x2202, function: 1, access: .read, name: "ExtendedAdjustableDpi.getSensorCapabilities"),
+        HIDPPWhitelistEntry(featureID: 0x2202, function: 2, access: .read, name: "ExtendedAdjustableDpi.getSensorDpiRanges"),
+        HIDPPWhitelistEntry(featureID: 0x2202, function: 5, access: .read, name: "ExtendedAdjustableDpi.getSensorDpi"),
+        HIDPPWhitelistEntry(featureID: 0x2202, function: 6, access: .write, name: "ExtendedAdjustableDpi.setSensorDpi"),
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 0, access: .read, name: "OnboardProfiles.getProfilesDesc"),
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 2, access: .read, name: "OnboardProfiles.getOnboardMode"),
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 4, access: .read, name: "OnboardProfiles.getCurrentProfile"),
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 5, access: .read, name: "OnboardProfiles.memoryRead"),
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 11, access: .read, name: "OnboardProfiles.getCurrentDpiIndex"),
+        // libratbag `hidpp20_onboard_profiles_set_current_dpi_index`: short report,
+        // address `CMD_ONBOARD_PROFILES_SET_CURRENT_DPI_INDEX` (0xC0). Solaar does not call it.
+        HIDPPWhitelistEntry(featureID: 0x8100, function: 12, access: .write, name: "OnboardProfiles.setCurrentDpiIndex"),
     ]
 
-    public static let allowedFeatureIDs: Set<UInt16> = Set(allowedFunctions.map(\.featureID))
+    public static let allowedFunctions: Set<HIDPPFeatureFunction> = Set(
+        entries.map { HIDPPFeatureFunction(featureID: $0.featureID, function: $0.function) }
+    )
+
+    public static let allowedFeatureIDs: Set<UInt16> = Set(entries.map(\.featureID))
+
+    public static func entry(featureID: UInt16, function: UInt8) -> HIDPPWhitelistEntry? {
+        entries.first { $0.featureID == featureID && $0.function == function }
+    }
 
     public static func isAllowed(featureID: UInt16, function: UInt8) -> Bool {
-        allowedFunctions.contains(HIDPPFeatureFunction(featureID: featureID, function: function))
+        entry(featureID: featureID, function: function) != nil
     }
 
     public static func validate(featureID: UInt16, function: UInt8) throws {
@@ -76,7 +191,17 @@ public struct HIDPPRequest: Sendable, Equatable {
     public let featureID: UInt16
     public let function: UInt8
     public let swid: UInt8
-    public let params: (UInt8, UInt8, UInt8)
+    public let parameters: [UInt8]
+
+    public var params: (UInt8, UInt8, UInt8) {
+        (
+            parameters.count > 0 ? parameters[0] : 0,
+            parameters.count > 1 ? parameters[1] : 0,
+            parameters.count > 2 ? parameters[2] : 0
+        )
+    }
+
+    public var usesLongReport: Bool { parameters.count > 3 }
 
     public init(
         devIdx: UInt8,
@@ -86,12 +211,30 @@ public struct HIDPPRequest: Sendable, Equatable {
         swid: UInt8 = 0x0A,
         params: (UInt8, UInt8, UInt8) = (0, 0, 0)
     ) {
+        self.init(
+            devIdx: devIdx,
+            featIdx: featIdx,
+            featureID: featureID,
+            function: function,
+            swid: swid,
+            parameters: [params.0, params.1, params.2]
+        )
+    }
+
+    public init(
+        devIdx: UInt8,
+        featIdx: UInt8,
+        featureID: UInt16,
+        function: UInt8,
+        swid: UInt8 = 0x0A,
+        parameters: [UInt8]
+    ) {
         self.devIdx = devIdx
         self.featIdx = featIdx
         self.featureID = featureID
         self.function = function
         self.swid = swid
-        self.params = params
+        self.parameters = parameters
     }
 
     public static func == (lhs: HIDPPRequest, rhs: HIDPPRequest) -> Bool {
@@ -100,9 +243,7 @@ public struct HIDPPRequest: Sendable, Equatable {
             && lhs.featureID == rhs.featureID
             && lhs.function == rhs.function
             && lhs.swid == rhs.swid
-            && lhs.params.0 == rhs.params.0
-            && lhs.params.1 == rhs.params.1
-            && lhs.params.2 == rhs.params.2
+            && lhs.parameters == rhs.parameters
     }
 }
 
@@ -174,6 +315,11 @@ public enum HIDPPCodec {
         guard request.function <= 0x0F else {
             throw HIDPPError.invalidFunction(request.function)
         }
+        guard request.parameters.count <= 3 else {
+            throw HIDPPError.malformedPacket(
+                "Short request has \(request.parameters.count) parameter bytes; maximum is 3"
+            )
+        }
         let fnSwid = ((request.function & 0x0F) << 4) | (request.swid & 0x0F)
         return [
             shortReportID,
@@ -184,6 +330,36 @@ public enum HIDPPCodec {
             request.params.1,
             request.params.2,
         ]
+    }
+
+    public static func encodeLongRequest(_ request: HIDPPRequest) throws -> [UInt8] {
+        try HIDPPWhitelist.validate(featureID: request.featureID, function: request.function)
+        try validateStaticFeatureIndexInvariant(request)
+        guard request.swid >= 1 && request.swid <= 0x0F else {
+            throw HIDPPError.invalidSWID(request.swid)
+        }
+        guard request.function <= 0x0F else {
+            throw HIDPPError.invalidFunction(request.function)
+        }
+        guard request.parameters.count <= 16 else {
+            throw HIDPPError.malformedPacket(
+                "Long request has \(request.parameters.count) parameter bytes; maximum is 16"
+            )
+        }
+        let fnSwid = ((request.function & 0x0F) << 4) | (request.swid & 0x0F)
+        var bytes: [UInt8] = [longReportID, request.devIdx, request.featIdx, fnSwid]
+        bytes.append(contentsOf: request.parameters)
+        if bytes.count < longReportLength {
+            bytes.append(contentsOf: Array(repeating: 0, count: longReportLength - bytes.count))
+        }
+        return bytes
+    }
+
+    public static func encodeRequest(_ request: HIDPPRequest) throws -> [UInt8] {
+        if request.usesLongReport {
+            return try encodeLongRequest(request)
+        }
+        return try encodeShortRequest(request)
     }
 
     public static func matchResponse(

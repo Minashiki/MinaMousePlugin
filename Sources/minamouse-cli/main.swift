@@ -1,6 +1,8 @@
+import Darwin
 import Foundation
 import IOKit
 import IOKit.hid
+import MinaMouseCLI
 import MinaMouseCore
 
 private func printStderr(_ message: String) {
@@ -12,6 +14,10 @@ private func printStderr(_ message: String) {
 private func encodeJSON<T: Encodable>(_ value: T) throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .custom { date, encoder in
+        var container = encoder.singleValueContainer()
+        try container.encode(formatUTC(date))
+    }
     let data = try encoder.encode(value)
     return String(decoding: data, as: UTF8.self)
 }
@@ -312,6 +318,478 @@ private func outputProbeReport(_ report: LogitechProbeReport, json: Bool) {
     }
 }
 
+// MARK: - Devices, battery, DPI
+
+private struct OpenedLogitechInterface {
+    let enumerated: EnumeratedHIDDevice
+    let transport: IOKitHIDReportTransport
+}
+
+private func openLogitechInterfaces(verbose: Bool) throws -> [OpenedLogitechInterface] {
+    let candidates = HIDDeviceEnumerator.findLogitechVendorInterfaces()
+    if candidates.isEmpty {
+        throw CLICommandError.deviceNotFound("No Logitech 0xFF00 interface found.")
+    }
+    var opened: [OpenedLogitechInterface] = []
+    var failures: [String] = []
+    for candidate in candidates {
+        let transport = IOKitHIDReportTransport(device: candidate)
+        if transport.openResult == kIOReturnSuccess {
+            opened.append(OpenedLogitechInterface(enumerated: candidate, transport: transport))
+            if verbose {
+                let info = candidate.info
+                printStderr(
+                    "[verbose] Opened \(info.product ?? "Logitech") "
+                        + "\(info.vendorIDHex):\(info.productIDHex) "
+                        + "usage \(info.primaryUsagePageHex ?? "?"):\(info.primaryUsageHex ?? "?") "
+                        + "location \(info.locationIDHex ?? "N/A")"
+                )
+            }
+        } else {
+            transport.close()
+            let name = IOReturnNames.name(for: transport.openResult)
+            failures.append("\(candidate.info.product ?? "interface") open failed: \(name)")
+            if verbose {
+                printStderr("[verbose] Failed to open an interface: \(name)")
+            }
+        }
+    }
+    if opened.isEmpty {
+        throw CLICommandError.openFailed(failures.joined(separator: "; "))
+    }
+    return opened
+}
+
+private func discoverLogitechDevices(
+    verbose: Bool
+) throws -> (report: LogitechDiscoveryReport, opened: [OpenedLogitechInterface]) {
+    let opened = try openLogitechInterfaces(verbose: verbose)
+    let verboseLogger: ((String) -> Void)? = verbose ? { msg in
+        printStderr("[verbose] \(msg)")
+    } : nil
+    let interfaces = opened.map { item in
+        (
+            info: item.enumerated.info,
+            client: HIDPPClient(transport: item.transport, verboseLog: verboseLogger)
+        )
+    }
+    let report = LogitechDeviceDiscovery.discover(interfaces: interfaces)
+    return (report, opened)
+}
+
+private func close(_ opened: [OpenedLogitechInterface]) {
+    for item in opened {
+        item.transport.close()
+    }
+}
+
+private func selectDevice(
+    _ report: LogitechDiscoveryReport,
+    deviceID: String?
+) throws -> DiscoveredLogitechDevice {
+    let index = try DeviceSelector.select(
+        ids: report.devices.map(\.device.id),
+        requestedID: deviceID,
+        sawTimeout: report.sawTimeout,
+        failureMessage: report.failures.isEmpty ? nil : report.failures.joined(separator: "; ")
+    )
+    return report.devices[index]
+}
+
+private func runDevices(json: Bool, verbose: Bool) -> Int32 {
+    do {
+        let (report, opened) = try discoverLogitechDevices(verbose: verbose)
+        defer { close(opened) }
+        if report.devices.isEmpty {
+            if report.sawTimeout {
+                printStderr("No device responded. The mouse may be asleep; move it and retry.")
+                return 3
+            }
+            if !report.failures.isEmpty {
+                printStderr(report.failures.joined(separator: "; "))
+                return 1
+            }
+            print("No online Logitech HID++ device found.")
+            return 2
+        }
+        let devices = report.devices.map(\.device)
+        if json {
+            print(try encodeJSON(devices))
+        } else {
+            print("Logitech HID++ devices (\(devices.count)):")
+            for (index, device) in devices.enumerated() {
+                print("[\(index + 1)] \(device.id)")
+                print("    vendor=\(device.vendor.rawValue)  model=\(device.modelName ?? "(unknown)")  "
+                    + "connection=\(device.connection.rawValue)  online=\(device.online)")
+            }
+        }
+        return 0
+    } catch {
+        printStderr("Error: \(error.localizedDescription)")
+        return CLIExitCode.code(for: error)
+    }
+}
+
+private func runBattery(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let battery = try driver.readBattery()
+        if json {
+            let payload = BatteryReport(device: found.device, battery: battery)
+            print(try encodeJSON(payload))
+        } else {
+            print("Device: \(found.device.id) (\(found.device.modelName ?? "unknown"))")
+            if let percentage = battery.percentage {
+                print("Battery: \(percentage)%")
+            } else {
+                print("Battery: (no percentage; level \(battery.level.rawValue))")
+            }
+            print("Level: \(battery.level.rawValue) (bits \(HexFormat.hex8(UInt8(battery.levelBits))))")
+            print("Charging: \(battery.charging.rawValue)")
+            print("External power: \(battery.externalPower ? "yes" : "no")")
+            print("Read at: \(formatUTC(battery.readAt))")
+        }
+        return 0
+    }
+}
+
+private func runDPIGet(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let dpi = try driver.readDPI()
+        if json {
+            print(try encodeJSON(DPIReport(device: found.device, dpi: dpi)))
+        } else {
+            printDPI(device: found.device, dpi: dpi)
+        }
+        return 0
+    }
+}
+
+private func runOnboard(deviceID: String?, dumpDir: String?, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let onboard = try driver.readOnboard()
+        if let dumpDir {
+            try OnboardDumpWriter.write(sectors: onboard.sectors, to: dumpDir)
+        }
+        if json {
+            print(try encodeJSON(OnboardReport(device: found.device, onboard: onboard, dumpDir: dumpDir)))
+        } else {
+            printOnboard(device: found.device, onboard: onboard, dumpDir: dumpDir)
+        }
+        return 0
+    }
+}
+
+private func runDPISet(value: Int, deviceID: String?, dryRun: Bool, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let result = try dryRun ? driver.previewSetDPI(value) : driver.setDPI(value)
+        if json {
+            print(try encodeJSON(DPISetReport(device: found.device, result: result)))
+        } else {
+            let readback = result.readbackX.map(String.init) ?? "(not sent)"
+            print("Device: \(found.device.id) (\(found.device.modelName ?? "unknown"))")
+            print("DPI \(result.previousX) → \(result.requested) → \(readback)")
+            if let previousY = result.previousY {
+                let readbackY = result.readbackY.map(String.init) ?? "(not sent)"
+                print("DPI Y \(previousY) → \(result.requested) → \(readbackY)")
+            }
+            if result.dryRun {
+                print("Request (not transmitted): \(result.requestHex)")
+            }
+        }
+        return 0
+    }
+}
+
+private func runDPIIndexGet(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let state = try driver.readDPIIndex()
+        if json {
+            print(try encodeJSON(DPIIndexReport(device: found.device, state: state)))
+        } else {
+            printDPIIndex(device: found.device, state: state)
+        }
+        return 0
+    }
+}
+
+private func runDPIIndexSet(index: Int, deviceID: String?, dryRun: Bool, json: Bool, verbose: Bool) -> Int32 {
+    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+        let result = try dryRun ? driver.previewSetDPIIndex(index) : driver.setDPIIndex(index)
+        if json {
+            print(try encodeJSON(DPIIndexSetReport(device: found.device, result: result)))
+        } else {
+            printDPIIndexSet(device: found.device, result: result)
+        }
+        let code = CLIExitCode.code(for: result)
+        if code == CLIExitCode.readbackMismatch {
+            printStderr("读回的档位序号是 \(result.readbackIndex.map(String.init) ?? "?")，请求的是 \(result.requested)")
+        }
+        return code
+    }
+}
+
+private func runOnDevice(
+    deviceID: String?,
+    verbose: Bool,
+    body: (DiscoveredLogitechDevice) throws -> Int32
+) -> Int32 {
+    do {
+        let (report, opened) = try discoverLogitechDevices(verbose: verbose)
+        defer { close(opened) }
+        let found = try selectDevice(report, deviceID: deviceID)
+        return try body(found)
+    } catch {
+        if let hidpp = error as? HIDPPError, case .deviceRejectedWrite = hidpp {
+            printStderr(hidpp.localizedDescription)
+            return CLIExitCode.deviceRejected
+        }
+        printStderr("Error: \(error.localizedDescription)")
+        return CLIExitCode.code(for: error)
+    }
+}
+
+private struct BatteryReport: Codable {
+    let device: MouseDevice
+    let battery: BatteryState
+}
+
+private struct DPIReport: Codable {
+    let device: MouseDevice
+    let dpi: DPIState
+}
+
+private struct DPISetReport: Codable {
+    let device: MouseDevice
+    let result: DPISetResult
+}
+
+private struct DPIIndexReport: Codable {
+    let device: MouseDevice
+    let state: DPIIndexState
+}
+
+private struct DPIIndexSetReport: Codable {
+    let device: MouseDevice
+    let result: DPIIndexSetResult
+}
+
+private struct OnboardReport: Codable {
+    let device: MouseDevice
+    let onboard: OnboardConfiguration
+    let dumpDir: String?
+}
+
+private func formatUTC(_ date: Date) -> String {
+    var time = time_t(date.timeIntervalSince1970)
+    var parts = tm()
+    gmtime_r(&time, &parts)
+    return String(
+        format: "%04d-%02d-%02dT%02d:%02d:%02dZ",
+        parts.tm_year + 1900,
+        parts.tm_mon + 1,
+        parts.tm_mday,
+        parts.tm_hour,
+        parts.tm_min,
+        parts.tm_sec
+    )
+}
+
+private func printDPIIndex(device: MouseDevice, state: DPIIndexState) {
+    print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+    print("Mode: \(state.mode.rawValue) (\(HexFormat.hex8(state.modeRaw)))")
+    print("DPI index: \(state.index)")
+    print("DPI: \(state.dpi)")
+    if state.dpiY != state.dpi {
+        print("DPI Y: \(state.dpiY)")
+    }
+}
+
+private func printDPIIndexSet(device: MouseDevice, result: DPIIndexSetResult) {
+    print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+    print("Mode: \(result.mode.rawValue) (\(HexFormat.hex8(result.modeRaw)))")
+    if result.unchanged {
+        print("已经是第 \(result.previousIndex) 档")
+        print("DPI index: \(result.previousIndex)")
+        print("DPI: \(result.previousDPI)")
+        return
+    }
+    let afterIndex = result.readbackIndex.map(String.init) ?? "(not sent)"
+    let afterDPI = result.readbackDPI.map(String.init) ?? "(not sent)"
+    print("DPI index \(result.previousIndex) → \(result.requested) → \(afterIndex)")
+    print("DPI \(result.previousDPI) → \(afterDPI)")
+    if result.previousDPIY != result.previousDPI || (result.readbackDPIY != nil && result.readbackDPIY != result.readbackDPI) {
+        let afterY = result.readbackDPIY.map(String.init) ?? "(not sent)"
+        print("DPI Y \(result.previousDPIY) → \(afterY)")
+    }
+    if result.dryRun {
+        print("Request (not transmitted): \(result.requestHex)")
+    }
+}
+
+private func printDPI(device: MouseDevice, dpi: DPIState) {
+    print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+    print("DPI X: \(dpi.currentX) (default \(dpi.defaultX))")
+    if let currentY = dpi.currentY, let defaultY = dpi.defaultY {
+        print("DPI Y: \(currentY) (default \(defaultY))")
+    }
+    print("Ranges X: \(formatRanges(dpi.rangesX))")
+    if dpi.supportsYAxis {
+        print("Ranges Y: \(formatRanges(dpi.rangesY))")
+    }
+    if let lod = dpi.lod {
+        print("LOD: \(lod)")
+    }
+    if let mode = dpi.onboardMode {
+        let raw = dpi.onboardModeRaw.map { HexFormat.hex8($0) } ?? "?"
+        print("Onboard mode: \(mode.rawValue) (\(raw))")
+    } else {
+        print("Onboard mode: (not reported)")
+    }
+}
+
+private func printOnboard(device: MouseDevice, onboard: OnboardConfiguration, dumpDir: String?) {
+    let info = onboard.info
+    print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+    print("Memory model: \(HexFormat.hex8(info.memoryModelID))")
+    print("Profile format: \(HexFormat.hex8(info.profileFormatID)) (\(OnboardMemory.profileFormatName(info.profileFormatID)))")
+    print("Macro format: \(HexFormat.hex8(info.macroFormatID))")
+    print("Profile count: \(info.profileCount)")
+    print("ROM profile count: \(info.romProfileCount)")
+    print("Button count: \(info.buttonCount)")
+    print("Sector count: \(info.sectorCount)")
+    print("Sector size: \(info.sectorSize)")
+    print("Mechanical layout: \(HexFormat.hex8(info.mechanicalLayout))")
+    print("G-shift: \(info.hasGShift ? "yes" : "no")")
+    print("DPI-shift: \(info.hasDPIShift ? "yes" : "no")")
+    print("Various info: \(HexFormat.hex8(info.variousInfo))")
+    print("Corded: \(info.corded ? "yes" : "no")  Wireless: \(info.wireless ? "yes" : "no")")
+    print("Onboard mode: \(onboard.mode.rawValue) (\(HexFormat.hex8(onboard.modeRaw)))")
+    let index = onboard.profileIndex
+    print("Current profile raw: \(HexFormat.hex8(index.rawUnknown)) \(HexFormat.hex8(index.rawIndex)) (sector \(HexFormat.hex16(index.sector)))")
+    if let matched = index.matchedEntry,
+       let entry = onboard.directory.first(where: { $0.index == matched }) {
+        print("Current profile: directory entry \(matched) sector \(HexFormat.hex16(entry.sector))")
+    } else {
+        print("Current profile: sector \(HexFormat.hex16(index.sector)) does not match a directory entry")
+    }
+    print("Current DPI index: \(onboard.currentDPIIndex)")
+    if onboard.directory.isEmpty {
+        print("Directory: (none)")
+    } else {
+        let directorySector = onboard.sectors.first { $0.sector == OnboardMemory.userDirectorySector }
+        let trust: String
+        if onboard.directoryTrusted {
+            trust = "trusted"
+        } else if onboard.directoryFollowed {
+            trust = "readable prefix, CRC not checked"
+        } else if let directorySector, !directorySector.conflictOffsets.isEmpty {
+            trust = "byte conflicts, CRC not trusted"
+        } else {
+            trust = "CRC mismatch, not followed"
+        }
+        print("Directory (\(trust)):")
+        for entry in onboard.directory {
+            let enabled = entry.enabled ? "enabled" : "disabled"
+            print("  [\(entry.index)] sector \(HexFormat.hex16(entry.sector)) \(enabled) (byte \(HexFormat.hex8(entry.enabledByte)))")
+        }
+    }
+    if onboard.profiles.isEmpty {
+        print("Profile DPI: (none decoded)")
+    }
+    for profile in onboard.profiles {
+        let sector = onboard.sectors.first { $0.sector == profile.sector }
+        let crc = sector.map { crcText(for: $0) } ?? crcText(profile.crcMatches)
+        print("Profile \(profile.directoryIndex) sector \(HexFormat.hex16(profile.sector)) CRC \(crc)")
+        let slots = profile.slots.enumerated().map { "\($0.offset):\($0.element)" }.joined(separator: ", ")
+        print("  DPI slots: \(slots)")
+        print("  Default slot: \(slotText(profile.defaultSlot, slots: profile.slots))")
+        print("  Shift slot: \(slotText(profile.shiftSlot, slots: profile.slots))")
+        if index.matchedEntry == profile.directoryIndex {
+            print("  Current slot: \(slotText(Int(onboard.currentDPIIndex), slots: profile.slots))")
+        }
+    }
+    for sector in onboard.sectors where onboard.profiles.contains(where: { $0.sector == sector.sector }) == false {
+        print("Sector \(HexFormat.hex16(sector.sector)): \(sector.data.count)/\(sector.sectorSize) bytes, CRC \(crcText(for: sector))")
+        if !sector.data.isEmpty {
+            print("  Prefix: \(HexFormat.spacedHex(Array(sector.data.prefix(16))))")
+        }
+    }
+    for value in [800, 1600] {
+        let hits = onboard.dpiHits.filter { $0.dpi == value }
+        if !onboard.info.profileFormatSupported {
+            print("DPI \(value): not decoded (profile format \(HexFormat.hex8(onboard.info.profileFormatID)))")
+        } else if !onboard.directoryFollowed {
+            print("DPI \(value): directory was not followed")
+        } else if hits.isEmpty {
+            print("DPI \(value): not in the profile sectors that were read")
+        } else {
+            let text = hits.map { hit in
+                "profile \(hit.directoryIndex) sector \(HexFormat.hex16(hit.sector)) slot \(hit.slot) [\(hit.roles.joined(separator: ", "))]"
+            }.joined(separator: "; ")
+            print("DPI \(value): \(text)")
+        }
+        let patterns = onboard.byteHits.filter { $0.dpi == value }
+        if patterns.isEmpty {
+            print("DPI \(value) bytes: not found in the sectors that were read")
+        } else {
+            let text = patterns.map { hit in
+                let order = hit.littleEndian ? "little-endian" : "big-endian"
+                return "sector \(HexFormat.hex16(hit.sector)) offset \(hit.offset) \(order)"
+            }.joined(separator: "; ")
+            print("DPI \(value) bytes: \(text)")
+        }
+    }
+    print("Memory reads: \(onboard.readsCompleted)/\(OnboardMemory.maxReads)")
+    if let stop = onboard.readStop {
+        print("Stopped before sector \(HexFormat.hex16(stop.sector)) offset \(stop.offset) (completed \(stop.completedReads) reads)")
+    }
+    if let note = onboard.note {
+        print("Note: \(note)")
+    }
+    if let dumpDir {
+        print("Dump: \(dumpDir)")
+    }
+}
+
+private func slotText(_ slot: Int, slots: [Int]) -> String {
+    if let dpi = slots.indices.contains(slot) ? slots[slot] : nil {
+        return "\(slot) (\(dpi))"
+    }
+    return "\(slot) (outside the 5 decoded slots)"
+}
+
+private func crcText(_ matches: Bool?) -> String {
+    switch matches {
+    case true: return "ok"
+    case false: return "mismatch"
+    case nil: return "not checked"
+    }
+}
+
+private func crcText(for sector: OnboardSectorRecord) -> String {
+    if !sector.conflictOffsets.isEmpty {
+        let offsets = sector.conflictOffsets.map(String.init).joined(separator: ", ")
+        return "not trusted (conflicting bytes at \(offsets))"
+    }
+    return crcText(sector.crcMatches)
+}
+
+private func formatRanges(_ ranges: [DPIRangeSegment]) -> String {
+    if ranges.isEmpty { return "(none)" }
+    return ranges.map { segment in
+        if segment.step == 0 || segment.start == segment.end {
+            return String(segment.start)
+        }
+        return "\(segment.start)-\(segment.end) step \(segment.step)"
+    }.joined(separator: ", ")
+}
+
 // MARK: - Entry Point
 
 do {
@@ -327,11 +805,25 @@ do {
         code = runDumpDescriptors(outDir: outDir, includeAll: includeAll, verbose: verbose)
     case let .probeLogitech(json, timeoutMs, verbose):
         code = runProbeLogitech(json: json, timeoutMs: timeoutMs, verbose: verbose)
+    case let .devices(json, verbose):
+        code = runDevices(json: json, verbose: verbose)
+    case let .battery(deviceID, json, verbose):
+        code = runBattery(deviceID: deviceID, json: json, verbose: verbose)
+    case let .dpiGet(deviceID, json, verbose):
+        code = runDPIGet(deviceID: deviceID, json: json, verbose: verbose)
+    case let .dpiSet(value, deviceID, dryRun, json, verbose):
+        code = runDPISet(value: value, deviceID: deviceID, dryRun: dryRun, json: json, verbose: verbose)
+    case let .dpiIndexGet(deviceID, json, verbose):
+        code = runDPIIndexGet(deviceID: deviceID, json: json, verbose: verbose)
+    case let .dpiIndexSet(index, deviceID, dryRun, json, verbose):
+        code = runDPIIndexSet(index: index, deviceID: deviceID, dryRun: dryRun, json: json, verbose: verbose)
+    case let .onboard(deviceID, dumpDir, json, verbose):
+        code = runOnboard(deviceID: deviceID, dumpDir: dumpDir, json: json, verbose: verbose)
     }
     exit(code)
 } catch {
     printStderr("Error: \(error.localizedDescription)")
     printStderr("")
     printStderr(CLIParser.helpText)
-    exit(64)
+    exit(CLIExitCode.code(for: error))
 }

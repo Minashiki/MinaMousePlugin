@@ -1,11 +1,24 @@
 import Foundation
 
 public final class HIDPPClient {
+    private struct DPIRangeKey: Hashable {
+        let devIdx: UInt8
+        let sensor: UInt8
+        let direction: UInt8
+    }
+
     private let transport: HIDPPReportTransport
     private let swid: UInt8
     private let timeoutMs: Int
     private let verboseLog: ((String) -> Void)?
     private var featureIndexTable: [UInt8: [UInt16: UInt8]] = [:]
+    private var confirmedDPISensors: [UInt8: Set<UInt8>] = [:]
+    private var dpiListBuffers: [DPIRangeKey: [UInt8]] = [:]
+    private var dpiSegments: [DPIRangeKey: [DPIRangeSegment]] = [:]
+    private var dpiListComplete: Set<DPIRangeKey> = []
+    private var dpiNextPage: [DPIRangeKey: UInt8] = [:]
+    private var onboardModeRaw: [UInt8: UInt8] = [:]
+    private var currentDpiIndex: [UInt8: UInt8] = [:]
 
     public init(
         transport: HIDPPReportTransport,
@@ -23,34 +36,42 @@ public final class HIDPPClient {
         featureIndexTable[devIdx]?[featureID]
     }
 
-    /// Single entry point for all outgoing HID++ requests.
-    /// Enforces the M1 read-only whitelist and featureID <-> featIdx binding before encoding or transmitting.
-    public func sendRequest(_ request: HIDPPRequest) throws -> [UInt8] {
+    public func hasConfirmedDPIRead(devIdx: UInt8, sensor: UInt8) -> Bool {
+        confirmedDPISensors[devIdx]?.contains(sensor) == true
+    }
+
+    public func storedDPISegments(devIdx: UInt8, sensor: UInt8, direction: UInt8) -> [DPIRangeSegment]? {
+        let key = DPIRangeKey(devIdx: devIdx, sensor: sensor, direction: direction)
+        guard dpiListComplete.contains(key) else { return nil }
+        return dpiSegments[key] ?? []
+    }
+
+    /// Checks the whitelist, featIdx binding, DPI write gate, and DPI-index write gate.
+    /// Does not encode or transmit. The write-permit overload is internal.
+    public func validateOutgoing(_ request: HIDPPRequest) throws {
+        try validateOutgoing(request, writePermit: nil)
+    }
+
+    func validateOutgoing(_ request: HIDPPRequest, writePermit: HIDPPWritePermit?) throws {
         try HIDPPWhitelist.validate(featureID: request.featureID, function: request.function)
         try HIDPPCodec.validateStaticFeatureIndexInvariant(request)
+        try validateFeatureBinding(request)
+        try validateWriteGate(request, writePermit: writePermit)
+        try validateMemoryRead(request)
+    }
 
+    /// Single entry point for all outgoing HID++ requests.
+    public func sendRequest(_ request: HIDPPRequest) throws -> [UInt8] {
+        try sendRequest(request, writePermit: nil)
+    }
+
+    func sendRequest(_ request: HIDPPRequest, writePermit: HIDPPWritePermit?) throws -> [UInt8] {
+        try validateOutgoing(request, writePermit: writePermit)
         if request.featureID == 0x0000 && request.featIdx == 0x00 && request.function == 1 {
-            featureIndexTable.removeValue(forKey: request.devIdx)
-        } else if request.featureID != 0x0000 {
-            guard let boundIdx = featureIndexTable[request.devIdx]?[request.featureID] else {
-                throw HIDPPError.featureIndexMismatch(
-                    featureID: request.featureID,
-                    expectedFeatIdx: nil,
-                    actualFeatIdx: request.featIdx,
-                    reason: "Feature index not resolved for devIdx \(HexFormat.hex8(request.devIdx))"
-                )
-            }
-            guard boundIdx == request.featIdx else {
-                throw HIDPPError.featureIndexMismatch(
-                    featureID: request.featureID,
-                    expectedFeatIdx: boundIdx,
-                    actualFeatIdx: request.featIdx,
-                    reason: "Bound featIdx does not match request"
-                )
-            }
+            resetDeviceState(devIdx: request.devIdx)
         }
 
-        let bytes = try HIDPPCodec.encodeShortRequest(request)
+        let bytes = try HIDPPCodec.encodeRequest(request)
         let response = try transport.sendAndReceive(
             requestBytes: bytes,
             timeoutMs: timeoutMs,
@@ -67,21 +88,206 @@ public final class HIDPPClient {
 
         switch response {
         case let .success(_, payload):
-            if request.featureID == 0x0000 && request.featIdx == 0x00 && request.function == 0 {
-                let queriedFeatureID = (UInt16(request.params.0) << 8) | UInt16(request.params.1)
-                if let resolvedIdx = payload.first,
-                   resolvedIdx != 0x00,
-                   queriedFeatureID != 0x0000,
-                   HIDPPWhitelist.allowedFeatureIDs.contains(queriedFeatureID)
-                {
-                    featureIndexTable[request.devIdx, default: [:]][queriedFeatureID] = resolvedIdx
-                }
-            }
+            try recordSuccess(request: request, payload: payload)
             return payload
         case let .hidpp10Error(code, name):
             throw HIDPPError.hidpp10Error(code: code, name: name)
         case let .hidpp20Error(code, name):
             throw HIDPPError.hidpp20Error(code: code, name: name)
+        }
+    }
+
+    private func validateFeatureBinding(_ request: HIDPPRequest) throws {
+        guard request.featureID != 0x0000 else { return }
+        guard let boundIdx = featureIndexTable[request.devIdx]?[request.featureID] else {
+            throw HIDPPError.featureIndexMismatch(
+                featureID: request.featureID,
+                expectedFeatIdx: nil,
+                actualFeatIdx: request.featIdx,
+                reason: "Feature index not resolved for devIdx \(HexFormat.hex8(request.devIdx))"
+            )
+        }
+        guard boundIdx == request.featIdx else {
+            throw HIDPPError.featureIndexMismatch(
+                featureID: request.featureID,
+                expectedFeatIdx: boundIdx,
+                actualFeatIdx: request.featIdx,
+                reason: "Bound featIdx does not match request"
+            )
+        }
+    }
+
+    private func validateWriteGate(_ request: HIDPPRequest, writePermit: HIDPPWritePermit?) throws {
+        guard let entry = HIDPPWhitelist.entry(featureID: request.featureID, function: request.function) else {
+            return
+        }
+        if entry.access == .read {
+            if writePermit != nil {
+                throw HIDPPError.writeNotPermitted(featureID: request.featureID, function: request.function)
+            }
+            return
+        }
+        guard let writePermit,
+              writePermit.featureID == request.featureID,
+              writePermit.function == request.function
+        else {
+            throw HIDPPError.writeNotPermitted(featureID: request.featureID, function: request.function)
+        }
+        if request.featureID == 0x2202 && request.function == 6 {
+            try validateDPIWrite(request)
+        }
+        if request.featureID == 0x8100 && request.function == 12 {
+            try validateDpiIndexWrite(request)
+        }
+    }
+
+    /// libratbag `hidpp20_onboard_profiles_set_current_dpi_index` sends a short
+    /// report whose address is `CMD_ONBOARD_PROFILES_SET_CURRENT_DPI_INDEX`
+    /// (`0xC0`, function 12) and whose only parameter byte is the index.
+    /// `index > 4` returns `-EINVAL` before the request is sent. Solaar's
+    /// `OnboardProfiles` does not call this function.
+    private func validateDpiIndexWrite(_ request: HIDPPRequest) throws {
+        guard request.parameters.count == 1 else {
+            throw HIDPPError.malformedPacket("setCurrentDpiIndex requires 1 parameter byte")
+        }
+        let index = request.parameters[0]
+        guard index <= 4 else {
+            throw HIDPPError.dpiIndexOutOfRange(index: Int(index))
+        }
+        guard let mode = onboardModeRaw[request.devIdx] else {
+            throw HIDPPError.dpiIndexModeNotRead(devIdx: request.devIdx)
+        }
+        guard mode == 0x01 else {
+            throw HIDPPError.dpiIndexModeNotOnboard(devIdx: request.devIdx, modeRaw: mode)
+        }
+        guard let current = currentDpiIndex[request.devIdx] else {
+            throw HIDPPError.dpiIndexNotRead(devIdx: request.devIdx)
+        }
+        guard index != current else {
+            throw HIDPPError.dpiIndexUnchanged(index: index)
+        }
+    }
+
+    /// `0x8100` fn5 must be a 4-byte sector/offset parameter list, the same
+    /// kind of length check `validateDPIWrite` applies to `0x2202` fn6.
+    /// Sector, offset, and read-budget limits stay in `OnboardMemoryGate`.
+    private func validateMemoryRead(_ request: HIDPPRequest) throws {
+        guard request.featureID == 0x8100, request.function == 5 else { return }
+        guard request.parameters.count == 4 else {
+            throw HIDPPError.malformedPacket("memoryRead requires 4 parameter bytes")
+        }
+    }
+
+    private func validateDPIWrite(_ request: HIDPPRequest) throws {
+        guard request.parameters.count == 6 else {
+            throw HIDPPError.malformedPacket("setSensorDpi requires 6 parameter bytes")
+        }
+        let sensor = request.parameters[0]
+        let dpiX = (Int(request.parameters[1]) << 8) | Int(request.parameters[2])
+        let dpiY = (Int(request.parameters[3]) << 8) | Int(request.parameters[4])
+        guard confirmedDPISensors[request.devIdx]?.contains(sensor) == true else {
+            throw HIDPPError.dpiCurrentNotRead(devIdx: request.devIdx, sensor: sensor)
+        }
+        guard let xSegments = storedDPISegments(devIdx: request.devIdx, sensor: sensor, direction: 0) else {
+            throw HIDPPError.dpiRangeNotLoaded(devIdx: request.devIdx, sensor: sensor, direction: 0)
+        }
+        try enforceDPIFit(value: dpiX, segments: xSegments, direction: 0)
+        if dpiY != 0 {
+            guard let ySegments = storedDPISegments(devIdx: request.devIdx, sensor: sensor, direction: 1) else {
+                throw HIDPPError.dpiRangeNotLoaded(devIdx: request.devIdx, sensor: sensor, direction: 1)
+            }
+            try enforceDPIFit(value: dpiY, segments: ySegments, direction: 1)
+        }
+    }
+
+    private func enforceDPIFit(value: Int, segments: [DPIRangeSegment], direction: UInt8) throws {
+        switch HIDPPCodec.classifyDPI(value: value, segments: segments) {
+        case .fits:
+            return
+        case .outOfRange:
+            throw HIDPPError.dpiOutOfRange(value: value, direction: direction)
+        case let .misaligned(step, start):
+            throw HIDPPError.dpiStepMisaligned(
+                value: value,
+                step: step,
+                rangeStart: start,
+                direction: direction
+            )
+        }
+    }
+
+    private func resetDeviceState(devIdx: UInt8) {
+        featureIndexTable.removeValue(forKey: devIdx)
+        confirmedDPISensors.removeValue(forKey: devIdx)
+        dpiListBuffers = dpiListBuffers.filter { $0.key.devIdx != devIdx }
+        dpiSegments = dpiSegments.filter { $0.key.devIdx != devIdx }
+        dpiListComplete = dpiListComplete.filter { $0.devIdx != devIdx }
+        dpiNextPage = dpiNextPage.filter { $0.key.devIdx != devIdx }
+        onboardModeRaw.removeValue(forKey: devIdx)
+        currentDpiIndex.removeValue(forKey: devIdx)
+    }
+
+    private func recordSuccess(request: HIDPPRequest, payload: [UInt8]) throws {
+        if request.featureID == 0x0000 && request.featIdx == 0x00 && request.function == 0 {
+            let queriedFeatureID = (UInt16(request.params.0) << 8) | UInt16(request.params.1)
+            if let resolvedIdx = payload.first,
+               resolvedIdx != 0x00,
+               queriedFeatureID != 0x0000,
+               HIDPPWhitelist.allowedFeatureIDs.contains(queriedFeatureID)
+            {
+                featureIndexTable[request.devIdx, default: [:]][queriedFeatureID] = resolvedIdx
+            }
+        }
+
+        if request.featureID == 0x2202 && request.function == 2 {
+            guard request.parameters.count >= 3 else {
+                throw HIDPPError.malformedPacket("getSensorDpiRanges requires sensor, direction, and page")
+            }
+            let sensor = request.parameters[0]
+            let direction = request.parameters[1]
+            let page = request.parameters[2]
+            let key = DPIRangeKey(devIdx: request.devIdx, sensor: sensor, direction: direction)
+            if page == 0 {
+                dpiListBuffers[key] = []
+                dpiSegments.removeValue(forKey: key)
+                dpiListComplete.remove(key)
+                dpiNextPage[key] = 0
+            }
+            guard dpiNextPage[key] == page else {
+                throw HIDPPError.malformedPacket(
+                    "DPI range page \(page) is not consecutive for sensor \(sensor) direction \(direction)"
+                )
+            }
+            guard payload.count >= 3,
+                  payload[0] == sensor,
+                  payload[1] == direction,
+                  payload[2] == page
+            else {
+                throw HIDPPError.malformedPacket(
+                    "DPI range response echo does not match sensor \(sensor) direction \(direction) page \(page)"
+                )
+            }
+            dpiListBuffers[key, default: []].append(contentsOf: payload.dropFirst(3))
+            dpiNextPage[key] = page &+ 1
+            let buffer = dpiListBuffers[key] ?? []
+            if HIDPPCodec.dpiListHasAlignedTerminator(buffer) {
+                dpiSegments[key] = try HIDPPCodec.decodeDPIList(buffer)
+                dpiListComplete.insert(key)
+            }
+        }
+
+        if request.featureID == 0x2202 && request.function == 5 {
+            let sensor = request.parameters.first ?? 0
+            if payload.count >= 10 && payload.first == sensor {
+                confirmedDPISensors[request.devIdx, default: []].insert(sensor)
+            }
+        }
+
+        if request.featureID == 0x8100 && request.function == 2, let raw = payload.first {
+            onboardModeRaw[request.devIdx] = raw
+        }
+        if request.featureID == 0x8100 && request.function == 11, let index = payload.first {
+            currentDpiIndex[request.devIdx] = index
         }
     }
 }

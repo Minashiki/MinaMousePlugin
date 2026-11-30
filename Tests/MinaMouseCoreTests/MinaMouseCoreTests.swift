@@ -272,22 +272,38 @@ struct MinaMouseCoreTests {
         #expect(HIDPPCodec.finalizeDeviceName(shortBuf) == "G502X")
     }
 
-    // 7. 白名单：允许的请求放行，不允许的抛错
-    @Test("Whitelist permits only M1 read-only commands and rejects others such as 0x2201 fn2")
+    // 7. 白名单：M2 表内的请求放行，表外的抛错
+    @Test("Whitelist permits the M2 command table and rejects commands outside it")
     func testWhitelistEnforcement() throws {
-        let allowed: [(UInt16, UInt8)] = [
-            (0x0000, 0), (0x0000, 1),
-            (0x0001, 0), (0x0001, 1),
-            (0x0005, 0), (0x0005, 1), (0x0005, 2),
-        ]
-        for (fid, fn) in allowed {
-            try HIDPPWhitelist.validate(featureID: fid, function: fn)
+        for entry in HIDPPWhitelist.entries {
+            try HIDPPWhitelist.validate(featureID: entry.featureID, function: entry.function)
         }
+        #expect(HIDPPWhitelist.entry(featureID: 0x2202, function: 6)?.access == .write)
+        #expect(HIDPPWhitelist.entry(featureID: 0x8100, function: 12)?.access == .write)
+        #expect(HIDPPWhitelist.entries.filter { $0.access == .write }.count == 2)
 
-        // 不允许的请求：0x2201 fn2 (setSensorDpi) 等
+        // 不允许的请求：0x2201 fn2、0x8100 fn1、0x2202 fn3、0x1004 fn2
         #expect(throws: HIDPPError.disallowedCommand(featureID: 0x2201, function: 2)) {
             try HIDPPWhitelist.validate(featureID: 0x2201, function: 2)
         }
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x8100, function: 1)) {
+            try HIDPPWhitelist.validate(featureID: 0x8100, function: 1)
+        }
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x2202, function: 3)) {
+            try HIDPPWhitelist.validate(featureID: 0x2202, function: 3)
+        }
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x1004, function: 2)) {
+            try HIDPPWhitelist.validate(featureID: 0x1004, function: 2)
+        }
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x1004, function: 0)) {
+            try HIDPPWhitelist.validate(featureID: 0x1004, function: 0)
+        }
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x2202, function: 0)) {
+            try HIDPPWhitelist.validate(featureID: 0x2202, function: 0)
+        }
+        #expect(HIDPPWhitelist.entries.contains { $0.featureID == 0x1004 && $0.function == 0 } == false)
+        #expect(HIDPPWhitelist.entries.contains { $0.featureID == 0x2202 && $0.function == 0 } == false)
+        #expect(HIDPPWhitelist.entries.count == 18)
         #expect(throws: HIDPPError.disallowedCommand(featureID: 0x2201, function: 2)) {
             _ = try HIDPPCodec.encodeShortRequest(
                 HIDPPRequest(devIdx: 0x01, featIdx: 0x05, featureID: 0x2201, function: 2)
@@ -334,7 +350,8 @@ struct MinaMouseCoreTests {
                 switch fid {
                 case 0x0001: return [[0x10, devIdx, 0x00, swid, 0x02, 0x00, 0x02]] // resolved index = 0x02
                 case 0x0005: return [[0x10, devIdx, 0x00, swid, 0x00, 0x00, 0x00]] // index 0 = unsupported
-                case 0x8100: return [[0x10, devIdx, 0x00, swid, 0x0D, 0x00, 0x00]] // non-whitelisted feature
+                case 0x8100: return [[0x10, devIdx, 0x00, swid, 0x0D, 0x00, 0x00]] // whitelisted feature, fn2 only
+                case 0x8061: return [[0x10, devIdx, 0x00, swid, 0x0C, 0x00, 0x00]] // not in the whitelist
                 default: return [[0x10, devIdx, 0x00, swid, 0x00, 0x00, 0x00]]
                 }
             }
@@ -394,11 +411,24 @@ struct MinaMouseCoreTests {
             )
         }
 
-        // 5) 非白名单功能 (0x8100) 即使 IRoot.getFeature 返回非零 index，也不应记入动态绑定表
+        // 5) 非白名单功能 (0x8061) 即使 IRoot.getFeature 返回非零 index，也不应记入动态绑定表
+        _ = try client.sendRequest(
+            HIDPPRequest(devIdx: 0x01, featIdx: 0x00, featureID: 0x0000, function: 0, params: (0x80, 0x61, 0x00))
+        )
+        #expect(client.resolvedFeatureIndex(devIdx: 0x01, featureID: 0x8061) == nil)
+
+        // 5b) 0x8100 在白名单内，getFeature 成功后登记 index；fn1 仍然拒绝且不发送
         _ = try client.sendRequest(
             HIDPPRequest(devIdx: 0x01, featIdx: 0x00, featureID: 0x0000, function: 0, params: (0x81, 0x00, 0x00))
         )
-        #expect(client.resolvedFeatureIndex(devIdx: 0x01, featureID: 0x8100) == nil)
+        #expect(client.resolvedFeatureIndex(devIdx: 0x01, featureID: 0x8100) == 0x0D)
+        let txBeforeOnboardWrite = transport.sentPackets.count
+        #expect(throws: HIDPPError.disallowedCommand(featureID: 0x8100, function: 1)) {
+            _ = try client.sendRequest(
+                HIDPPRequest(devIdx: 0x01, featIdx: 0x0D, featureID: 0x8100, function: 1, params: (0x02, 0, 0))
+            )
+        }
+        #expect(transport.sentPackets.count == txBeforeOnboardWrite)
 
         // 6) 重新 ping (IRoot fn1) 应清空该 devIdx 的动态绑定表
         _ = try client.sendRequest(
