@@ -5,6 +5,7 @@ import SwiftUI
 
 struct MainWindowView: View {
     var store: MouseStore
+    var loginItems: LoginItemModel
 
     private var selection: Binding<String?> {
         Binding(
@@ -24,6 +25,9 @@ struct MainWindowView: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                loginItemBar
+            }
             .navigationSplitViewColumnWidth(min: 200, ideal: 210, max: 240)
         } detail: {
             // No receiver: empty state, same as the sidebar (see visibleDevices).
@@ -53,6 +57,7 @@ struct MainWindowView: View {
             }
         }
         .onAppear {
+            loginItems.refresh()
             NSApp.setActivationPolicy(.regular)
             NSApp.activate()
             for window in NSApp.windows {
@@ -63,6 +68,43 @@ struct MainWindowView: View {
         .onDisappear {
             NSApp.setActivationPolicy(.accessory)
         }
+    }
+
+    private var loginItemBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(
+                "开机时启动",
+                isOn: Binding(
+                    get: { loginItems.status == .enabled },
+                    set: { loginItems.setEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(loginItems.status == .unavailable)
+            if loginItems.status == .requiresApproval {
+                Text("需要在「系统设置 → 通用 → 登录项」中允许")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if loginItems.status == .unavailable {
+                Text("打包成 app 后可用")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = loginItems.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sidebarRow(_ device: TrackedDevice) -> some View {

@@ -2,6 +2,7 @@ import AppKit
 import MinaMouseAppModel
 import MinaMouseCore
 import SwiftUI
+@preconcurrency import UserNotifications
 
 struct LaunchOptions {
     /// Keeps the app's own keys in memory (testing). AppKit and SwiftUI still
@@ -22,6 +23,8 @@ final class MinaMouseDelegate: NSObject, NSApplicationDelegate {
 
     var allowMainWindow = false
     private var statusPanel: StatusPanelController?
+    /// Retains the foreground notification delegate. The center only keeps a weak reference.
+    private let foregroundNotifications = ForegroundNotificationPresenter()
 
     override init() {
         super.init()
@@ -34,6 +37,9 @@ final class MinaMouseDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().delegate = foregroundNotifications
+        }
         let store = MinaMouseRuntime.store
         let panel = StatusPanelController(store: store)
         statusPanel = panel
@@ -109,11 +115,28 @@ enum MinaMouseRuntime {
         let defaults: any KeyValueStore = options.ephemeralDefaults
             ? MemoryKeyValueStore()
             : UserDefaultsKeyValueStore()
-        return MouseStore(session: session, defaults: defaults)
+        return MouseStore(
+            session: session,
+            defaults: defaults,
+            lowBatteryNotifier: SystemLowBatteryNotifier()
+        )
     }()
+
+    @MainActor static let loginItems = LoginItemModel(controller: SystemLoginItemController())
 }
 
+/// Entry point. `--unregister-login-item` has to run before `NSApplication`
+/// exists, so it cannot be the SwiftUI `App` entry.
 @main
+enum MinaMouseMain {
+    static func main() {
+        if AppLaunchArguments.requestsLoginItemRemoval(CommandLine.arguments) {
+            exit(LoginItemRemoval.unregisterMainApp())
+        }
+        MinaMouseApp.main()
+    }
+}
+
 struct MinaMouseApp: App {
     @NSApplicationDelegateAdaptor(MinaMouseDelegate.self) private var delegate
     private var store: MouseStore { MinaMouseRuntime.store }
@@ -122,7 +145,7 @@ struct MinaMouseApp: App {
         // The menu bar item and its panel are AppKit (StatusPanelController),
         // so the panel surface can be fully transparent glass.
         Window("MinaMouse", id: "main") {
-            MainWindowView(store: store)
+            MainWindowView(store: store, loginItems: MinaMouseRuntime.loginItems)
                 .frame(minWidth: 680, minHeight: 560)
                 // Translucent window: the desktop shows through a blur, with the
                 // ambient color fields from DeviceDetail on top.

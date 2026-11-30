@@ -500,7 +500,7 @@ private func waitUntil(_ store: MouseStore, _ body: @MainActor (MouseStore) -> B
     return false
 }
 
-private final class ManualHotplug: HotplugListening, @unchecked Sendable {
+final class ManualHotplug: HotplugListening, @unchecked Sendable {
     private let lock = NSLock()
     private var onRemove: (@Sendable (String?) -> Void)?
 
@@ -538,7 +538,7 @@ private final class FixedSupply: ReceiverSupplying, @unchecked Sendable {
 }
 
 @MainActor
-private struct TestRig {
+struct TestRig {
     let mouse = ScriptedMouse()
     let hotplug = ManualHotplug()
 
@@ -558,7 +558,7 @@ private struct TestRig {
     }
 }
 
-private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
+final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
     enum Phase: Sendable {
         case online
         case timeout
@@ -574,6 +574,9 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
     private let dpiBySlot: [UInt8: Int] = [0: 800, 1: 1200, 2: 1600, 3: 2400, 4: 3200]
     private var _rejectWrites = false
     private var _failBattery = false
+    private var _batteryDischarge: UInt8 = 96
+    private var _batteryStatus: UInt8 = 0
+    private var _onlyDevIdx: UInt8?
     private var _failDPIIndex = false
     private var _blockFN12 = false
     private var _enteredFN12 = 0
@@ -597,6 +600,26 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
     var failBattery: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _failBattery }
         set { lock.lock(); _failBattery = newValue; lock.unlock() }
+    }
+
+    /// Unified-battery discharge byte. 96 keeps the existing session tests.
+    var batteryDischarge: UInt8 {
+        get { lock.lock(); defer { lock.unlock() }; return _batteryDischarge }
+        set { lock.lock(); _batteryDischarge = newValue; lock.unlock() }
+    }
+
+    /// Unified-battery charging byte. 0 is discharging.
+    var batteryStatus: UInt8 {
+        get { lock.lock(); defer { lock.unlock() }; return _batteryStatus }
+        set { lock.lock(); _batteryStatus = newValue; lock.unlock() }
+    }
+
+    /// When set, every other devIdx answers `ERR_UNKNOWN_DEVICE` so the
+    /// snapshot contains one mouse. Nil keeps the historical "every slot
+    /// answers" behavior used by the session tests.
+    var onlyDevIdx: UInt8? {
+        get { lock.lock(); defer { lock.unlock() }; return _onlyDevIdx }
+        set { lock.lock(); _onlyDevIdx = newValue; lock.unlock() }
     }
 
     var failDPIIndex: Bool {
@@ -651,6 +674,9 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
         let mode = _mode
         let reject = _rejectWrites
         let failBattery = _failBattery
+        let batteryDischarge = _batteryDischarge
+        let batteryStatus = _batteryStatus
+        let onlyDevIdx = _onlyDevIdx
         let failDPIIndex = _failDPIIndex
         let shouldBlock = _blockFN12 && requestBytes.count >= 4 && requestBytes[2] == 0x0D && (requestBytes[3] >> 4) == 12
         if shouldBlock {
@@ -660,6 +686,11 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
         verboseLog?("TX: \(HexFormat.spacedHex(requestBytes))")
         if shouldBlock {
             gate.wait()
+        }
+        if let onlyDevIdx, requestBytes.count > 1, requestBytes[1] != onlyDevIdx {
+            let packet = errorPacket(requestBytes, code: 0x08, hidpp20: false)
+            if let matched = matcher(packet) { return matched }
+            throw HIDPPError.timeout
         }
         if phase == .timeout {
             throw HIDPPError.timeout
@@ -674,7 +705,9 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
             mode: mode,
             reject: reject,
             failBattery: failBattery,
-            failDPIIndex: failDPIIndex
+            failDPIIndex: failDPIIndex,
+            batteryDischarge: batteryDischarge,
+            batteryStatus: batteryStatus
         )
         for packet in replies {
             if let matched = matcher(packet) {
@@ -690,7 +723,9 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
         mode: UInt8,
         reject: Bool,
         failBattery: Bool,
-        failDPIIndex: Bool
+        failDPIIndex: Bool,
+        batteryDischarge: UInt8,
+        batteryStatus: UInt8
     ) -> [[UInt8]] {
         guard request.count >= 7 else { return [] }
         let dev = request[1]
@@ -719,7 +754,7 @@ private final class ScriptedMouse: HIDPPReportTransport, @unchecked Sendable {
             return [longSuccess(dev: dev, feat: feat, function: 1, swid: swid, payload: payload)]
         }
         if feat == 0x05 && fn == 1 {
-            return [longSuccess(dev: dev, feat: feat, function: 1, swid: swid, payload: [96, 0x04, 0x00, 0x00])]
+            return [longSuccess(dev: dev, feat: feat, function: 1, swid: swid, payload: [batteryDischarge, 0x04, batteryStatus, 0x00])]
         }
         if feat == 0x09 && fn == 1 {
             return [shortSuccess(dev: dev, feat: feat, function: 1, swid: swid, p0: 0, p1: 0, p2: 0)]

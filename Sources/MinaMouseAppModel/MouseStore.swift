@@ -16,6 +16,8 @@ public final class MouseStore {
 
     private let session: LogitechDeviceSession
     private let defaults: any KeyValueStore
+    private let lowBatteryNotifier: any LowBatteryNotifying
+    private var lowBatteryAlerts = LowBatteryAlerts()
     private var verified: [String: [Int: Int]] = [:]
     private var localErrors: [String: String] = [:]
     private var didStart = false
@@ -27,9 +29,14 @@ public final class MouseStore {
     private static let slotsKey = "MinaMouse.verifiedSlots"
     private static let selectionKey = "MinaMouse.selectedDeviceID"
 
-    public init(session: LogitechDeviceSession, defaults: any KeyValueStore) {
+    public init(
+        session: LogitechDeviceSession,
+        defaults: any KeyValueStore,
+        lowBatteryNotifier: any LowBatteryNotifying = SilentLowBatteryNotifier()
+    ) {
         self.session = session
         self.defaults = defaults
+        self.lowBatteryNotifier = lowBatteryNotifier
         self.verified = Self.loadSlots(from: defaults)
         self.selectedDeviceID = defaults.string(forKey: Self.selectionKey)
         self.didLoadSelection = true
@@ -212,6 +219,34 @@ public final class MouseStore {
             }
         }
         dpiDraft = drafts
+        noteLowBattery()
+    }
+
+    private func noteLowBattery() {
+        let samples = devices.map { device in
+            LowBatteryAlerts.Sample(
+                deviceID: device.id,
+                link: device.link,
+                percentage: device.battery?.percentage,
+                charging: DeviceCopy.isCharging(device.battery?.charging)
+            )
+        }
+        for decision in lowBatteryAlerts.evaluate(samples) {
+            let device = devices.first { $0.id == decision.deviceID }
+            lowBatteryNotifier.notify(
+                deviceID: decision.deviceID,
+                deviceName: Self.deviceName(device),
+                percentage: decision.percentage,
+                level: decision.level
+            )
+        }
+    }
+
+    private static func deviceName(_ device: TrackedDevice?) -> String {
+        if let name = device?.modelName, !name.isEmpty {
+            return name
+        }
+        return "鼠标"
     }
 
     private func remember(deviceID: String, slot: Int, dpi: Int) {
