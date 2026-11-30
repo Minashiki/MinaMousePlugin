@@ -586,6 +586,14 @@ public enum DevIdxProbeOutcome: Equatable, Sendable {
     case failed(String)
 }
 
+public enum SlotProbe: Equatable, Sendable {
+    case online(MouseDevice, protocolVersion: String)
+    case sleeping
+    case offline
+    case absent
+    case failed(String)
+}
+
 public struct DiscoveredLogitechDevice {
     public let device: MouseDevice
     public let devIdx: UInt8
@@ -699,6 +707,58 @@ public enum LogitechDeviceDiscovery {
             online: true
         )
         return .online(device)
+    }
+
+    /// Ping one devIdx and distinguish a sleeping mouse from an empty slot.
+    /// `0x08 ERR_UNKNOWN_DEVICE` is offline. A timeout is sleeping. Other HID++
+    /// errors stay absent, matching `probeDevIdx` for discovery.
+    public static func classifyDevIdx(
+        client: HIDPPClient,
+        info: HIDInterfaceInfo,
+        devIdx: UInt8,
+        swid: UInt8 = HIDPPCodec.defaultSWID
+    ) -> SlotProbe {
+        let ping = HIDPPRequest(
+            devIdx: devIdx,
+            featIdx: 0x00,
+            featureID: 0x0000,
+            function: 1,
+            swid: swid,
+            params: (0x00, 0x00, LogitechProber.defaultPingByte)
+        )
+        let version: HIDPPProtocolVersion
+        do {
+            let payload = try client.sendRequest(ping)
+            version = try HIDPPCodec.decodeProtocolVersion(
+                payload: payload,
+                expectedPingByte: LogitechProber.defaultPingByte
+            )
+        } catch let error as HIDPPError {
+            switch error {
+            case .timeout:
+                return .sleeping
+            case let .hidpp10Error(code, _), let .hidpp20Error(code, _):
+                return code == 0x08 ? .offline : .absent
+            default:
+                return .failed(error.localizedDescription)
+            }
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+
+        guard version.major >= 2 else {
+            return .absent
+        }
+
+        let name = (try? readDeviceName(client: client, devIdx: devIdx, swid: swid)) ?? nil
+        let device = MouseDevice(
+            id: MouseDeviceID.logitech(info: info, devIdx: devIdx),
+            vendor: .logitech,
+            modelName: name,
+            connection: MouseDeviceID.connection(info: info, devIdx: devIdx),
+            online: true
+        )
+        return .online(device, protocolVersion: "\(version.major).\(version.minor)")
     }
 
     private static func readDeviceName(

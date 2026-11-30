@@ -320,67 +320,28 @@ private func outputProbeReport(_ report: LogitechProbeReport, json: Bool) {
 
 // MARK: - Devices, battery, DPI
 
-private struct OpenedLogitechInterface {
-    let enumerated: EnumeratedHIDDevice
-    let transport: IOKitHIDReportTransport
-}
-
-private func openLogitechInterfaces(verbose: Bool) throws -> [OpenedLogitechInterface] {
-    let candidates = HIDDeviceEnumerator.findLogitechVendorInterfaces()
-    if candidates.isEmpty {
-        throw CLICommandError.deviceNotFound("No Logitech 0xFF00 interface found.")
-    }
-    var opened: [OpenedLogitechInterface] = []
-    var failures: [String] = []
-    for candidate in candidates {
-        let transport = IOKitHIDReportTransport(device: candidate)
-        if transport.openResult == kIOReturnSuccess {
-            opened.append(OpenedLogitechInterface(enumerated: candidate, transport: transport))
-            if verbose {
-                let info = candidate.info
-                printStderr(
-                    "[verbose] Opened \(info.product ?? "Logitech") "
-                        + "\(info.vendorIDHex):\(info.productIDHex) "
-                        + "usage \(info.primaryUsagePageHex ?? "?"):\(info.primaryUsageHex ?? "?") "
-                        + "location \(info.locationIDHex ?? "N/A")"
-                )
-            }
-        } else {
-            transport.close()
-            let name = IOReturnNames.name(for: transport.openResult)
-            failures.append("\(candidate.info.product ?? "interface") open failed: \(name)")
-            if verbose {
-                printStderr("[verbose] Failed to open an interface: \(name)")
-            }
-        }
-    }
-    if opened.isEmpty {
-        throw CLICommandError.openFailed(failures.joined(separator: "; "))
-    }
-    return opened
-}
-
 private func discoverLogitechDevices(
     verbose: Bool
 ) throws -> (report: LogitechDiscoveryReport, opened: [OpenedLogitechInterface]) {
-    let opened = try openLogitechInterfaces(verbose: verbose)
-    let verboseLogger: ((String) -> Void)? = verbose ? { msg in
-        printStderr("[verbose] \(msg)")
+    let verboseLogger: ((String) -> Void)? = verbose ? { message in
+        printStderr("[verbose] \(message)")
     } : nil
-    let interfaces = opened.map { item in
-        (
-            info: item.enumerated.info,
-            client: HIDPPClient(transport: item.transport, verboseLog: verboseLogger)
-        )
+    do {
+        let opened = try LogitechReceiverOpening.openAll(verboseLog: verboseLogger)
+        let report = LogitechReceiverOpening.discover(opened: opened, verboseLog: verboseLogger)
+        return (report, opened)
+    } catch let error as LogitechOpenFailure {
+        switch error {
+        case .noInterface:
+            throw CLICommandError.deviceNotFound("No Logitech 0xFF00 interface found.")
+        case let .openFailed(message):
+            throw CLICommandError.openFailed(message)
+        }
     }
-    let report = LogitechDeviceDiscovery.discover(interfaces: interfaces)
-    return (report, opened)
 }
 
 private func close(_ opened: [OpenedLogitechInterface]) {
-    for item in opened {
-        item.transport.close()
-    }
+    LogitechReceiverOpening.close(opened)
 }
 
 private func selectDevice(
