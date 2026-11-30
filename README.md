@@ -38,10 +38,22 @@
   <img src="assets/readme/how-it-works.svg" width="860" alt="工作原理：界面 ↔ MouseStore ↔ 设备会话 ↔ HID++ 2.0 ↔ 罗技鼠标">
 </p>
 
-## 安装与卸载
+## 安装
 
-安装：在项目目录运行 `scripts/build_app.sh --install`。脚本会以 release 配置编译，生成图标，组装 `dist/MinaMouse.app`，做 ad-hoc 签名，再用 `ditto` 复制到 `/Applications/MinaMouse.app`。
+1. 从 [Releases](https://github.com/Minashiki/MinaMousePlugin/releases) 下载最新的 `MinaMouse-<版本>.dmg` 并打开，把 MinaMouse 拖进「应用程序」。
+2. 第一次打开时，macOS 会提示无法验证开发者。原因是 MinaMouse 只做了 ad-hoc 签名，没有经过 Apple 公证。处理方法：
+   - 打开「系统设置 → 隐私与安全性」，在页面下方找到 MinaMouse，点「仍要打开」；
+   - 或者在终端运行：`xattr -dr com.apple.quarantine /Applications/MinaMouse.app`
+3. 打开后，MinaMouse 出现在菜单栏，没有 Dock 图标。
 
-卸载：运行 `scripts/uninstall.sh`。它会退出 app、注销开机启动和 Launch Services、删除 `/Applications/MinaMouse.app`，并清掉偏好设置和窗口状态。加 `--dry-run` 只打印步骤，不做改动。「系统设置 → 通知」里的 MinaMouse 记录由 macOS 保留，卸载脚本删不掉。
+## 卸载
 
-数据：app 只把数据存在 UserDefaults，也就是 `~/Library/Preferences/local.minamouse.MinaMouse.plist`。不往 Application Support、Caches 或其他位置写文件。第一次电量低到需要提醒时，系统才会询问通知权限。
+1. 如果打开过「开机时启动」，先在主窗口侧栏把它关掉。
+2. 退出 MinaMouse，把它从「应用程序」移到废纸篓。
+3. 删除偏好设置：`defaults delete local.minamouse.MinaMouse`
+
+「系统设置 → 通知」里的 MinaMouse 记录由 macOS 保留，无法删除；这条记录不含应用数据。
+
+## 数据
+
+app 只把数据存在 UserDefaults，也就是 `~/Library/Preferences/local.minamouse.MinaMouse.plist`。不往 Application Support、Caches 或其他位置写文件。第一次电量低到需要提醒时，系统才会询问通知权限。
