@@ -20,12 +20,37 @@ public struct TrackedDevice: Sendable, Equatable, Identifiable {
     public var protocolVersion: String?
     public var lastUpdate: Date?
     public var lastError: String?
+    public var vendor: MouseVendor
+    /// Read-only DPI stage list. Razer may report one. Logitech leaves it nil.
+    public var dpiStages: DPIStageList?
 
     /// Onboard slot index wins over the adjustable-DPI mode byte.
     public var mode: OnboardMode? { dpiIndex?.mode ?? dpi?.onboardMode }
 
     /// Slot DPI wins over the adjustable-DPI reading.
     public var currentDPI: Int? { dpiIndex?.dpi ?? dpi?.currentX }
+
+    /// What the DPI tile should show. Logitech onboard keeps the slot buttons
+    /// and Logitech host keeps the slider. A Razer mouse has neither mode; it
+    /// uses the slider whenever a DPI reading exists.
+    public var dpiControl: DPIControl? {
+        if vendor == .razer {
+            return dpi == nil ? nil : .slider
+        }
+        switch mode {
+        case .onboard:
+            return .slots
+        case .host:
+            return .slider
+        case .other, nil:
+            return nil
+        }
+    }
+
+    public enum DPIControl: Sendable, Equatable {
+        case slots
+        case slider
+    }
 
     public init(
         id: String,
@@ -40,7 +65,9 @@ public struct TrackedDevice: Sendable, Equatable, Identifiable {
         dpiIndex: DPIIndexState? = nil,
         protocolVersion: String? = nil,
         lastUpdate: Date? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        vendor: MouseVendor = .logitech,
+        dpiStages: DPIStageList? = nil
     ) {
         self.id = id
         self.devIdx = devIdx
@@ -55,6 +82,8 @@ public struct TrackedDevice: Sendable, Equatable, Identifiable {
         self.protocolVersion = protocolVersion
         self.lastUpdate = lastUpdate
         self.lastError = lastError
+        self.vendor = vendor
+        self.dpiStages = dpiStages
     }
 }
 
@@ -99,7 +128,7 @@ public enum SessionError: Error, Equatable, Sendable, LocalizedError {
 }
 
 /// Owns the open receiver and performs every HID call on `HIDRunLoopThread`.
-public final class LogitechDeviceSession: @unchecked Sendable {
+public final class LogitechDeviceSession: MouseDeviceSession, @unchecked Sendable {
     private struct Binding {
         let client: HIDPPClient
         let devIdx: UInt8

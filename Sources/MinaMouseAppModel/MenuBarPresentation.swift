@@ -78,11 +78,57 @@ public enum BatteryAppearance {
 }
 
 public enum DPISnapping {
+    /// Shared by the Razer slider and the Logitech host slider.
+    public static let sliderCeiling = 6_400
+
     public static func bounds(_ ranges: [DPIRangeSegment]) -> ClosedRange<Int>? {
         guard let lower = ranges.map(\.start).min(), let upper = ranges.map(\.end).max(), lower <= upper else {
             return nil
         }
         return lower...upper
+    }
+
+    /// Slider range: the device minimum through `min(device maximum, sliderCeiling)`,
+    /// landed on a legal step and never above the ceiling.
+    public static func sliderBounds(_ ranges: [DPIRangeSegment]) -> ClosedRange<Int>? {
+        guard let lower = ranges.map(\.start).min(),
+              let deviceUpper = ranges.map(\.end).max(),
+              lower <= deviceUpper else {
+            return nil
+        }
+        let cap = min(deviceUpper, sliderCeiling)
+        guard let upper = greatestOnStep(atMost: cap, ranges: ranges), lower <= upper else {
+            return nil
+        }
+        return lower...upper
+    }
+
+    /// Thumb position. A DPI above the slider ceiling stays at the right end.
+    /// This does not change the value the label and the text field show.
+    public static func sliderPosition(_ value: Int, ranges: [DPIRangeSegment]) -> Int {
+        guard let bounds = sliderBounds(ranges) else { return value }
+        return min(max(value, bounds.lowerBound), bounds.upperBound)
+    }
+
+    private static func greatestOnStep(atMost cap: Int, ranges: [DPIRangeSegment]) -> Int? {
+        var best: Int?
+        for segment in ranges {
+            if cap < segment.start { continue }
+            let candidate: Int
+            if segment.step <= 0 || segment.start == segment.end {
+                candidate = segment.start
+            } else if cap >= segment.end {
+                let span = segment.end - segment.start
+                candidate = segment.start + (span / segment.step) * segment.step
+            } else {
+                let steps = (cap - segment.start) / segment.step
+                candidate = segment.start + steps * segment.step
+            }
+            if candidate <= cap, best == nil || candidate > best! {
+                best = candidate
+            }
+        }
+        return best
     }
 
     /// Nearest legal value. A step of 0 is a single point. Ties round away from zero.
@@ -142,11 +188,16 @@ public enum DeviceCopy {
         }
     }
 
-    public static func connectionLabel(_ connection: MouseConnection) -> String {
-        switch connection {
-        case .receiver: return "Lightspeed 接收器"
-        case .wired: return "有线"
-        case .bluetooth: return "蓝牙"
+    public static func connectionLabel(_ connection: MouseConnection, vendor: MouseVendor = .logitech) -> String {
+        switch (vendor, connection) {
+        case (.logitech, .receiver):
+            return "Lightspeed 接收器"
+        case (.razer, .receiver):
+            return "接收器"
+        case (_, .wired):
+            return "有线"
+        case (_, .bluetooth):
+            return "蓝牙"
         }
     }
 
@@ -159,9 +210,15 @@ public enum DeviceCopy {
         }
     }
 
-    public static func protocolLabel(_ version: String?) -> String {
-        guard let version, !version.isEmpty else { return "HID++" }
-        return "HID++ \(version)"
+    public static func protocolLabel(_ version: String?, vendor: MouseVendor = .logitech) -> String {
+        switch vendor {
+        case .logitech:
+            guard let version, !version.isEmpty else { return "HID++" }
+            return "HID++ \(version)"
+        case .razer:
+            guard let version, !version.isEmpty else { return "固件" }
+            return "固件 \(version)"
+        }
     }
 
     public static func panelSubtitle(manufacturer: String, connection: MouseConnection) -> String {
@@ -214,4 +271,16 @@ public enum DeviceCopy {
 
     public static let onboardFooter = "鼠标使用板载配置，可在 5 个档位间切换，设置会保存在鼠标上。"
     public static let hostFooter = "拖动后松开即生效。"
+    public static let razerDPIFooter = "临时设置，关机后恢复。"
+
+    public static func stageLine(_ list: DPIStageList) -> String {
+        let parts = list.stages.map { stage -> String in
+            let value = stage.x == stage.y ? "\(stage.x)" : "\(stage.x)×\(stage.y)"
+            if stage.index == list.activeIndex {
+                return "\(value)（当前）"
+            }
+            return value
+        }
+        return "档位 \(parts.joined(separator: "、"))，只读"
+    }
 }

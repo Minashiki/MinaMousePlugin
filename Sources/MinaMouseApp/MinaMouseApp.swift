@@ -105,10 +105,16 @@ final class MinaMouseDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum MinaMouseRuntime {
-    @MainActor static let session = LogitechDeviceSession(
-        supply: IOKitReceiverSupply(),
-        hotplug: IOKitLogitechHotplug()
-    )
+    @MainActor static let session = CompositeDeviceSession(children: [
+        LogitechDeviceSession(
+            supply: IOKitReceiverSupply(),
+            hotplug: IOKitLogitechHotplug()
+        ),
+        RazerDeviceSession(
+            supply: IOKitRazerSupply(),
+            hotplug: IOKitRazerHotplug()
+        ),
+    ])
 
     @MainActor static let store: MouseStore = {
         let options = LaunchOptions(arguments: CommandLine.arguments)

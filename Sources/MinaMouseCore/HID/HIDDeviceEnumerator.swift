@@ -56,6 +56,28 @@ public enum HIDDeviceEnumerator {
         return matches.sorted { interfaceSortOrder($0.info, $1.info) }
     }
 
+    /// Razer Viper V4 Pro command interface only: VID `0x1532`, PID `0x00E6`,
+    /// usage `0x000C:0x0001`. The `0xFF13` interface is never returned.
+    public static func findRazerCommandInterfaces() -> [EnumeratedHIDDevice] {
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        IOHIDManagerSetDeviceMatching(manager, nil)
+        guard let deviceSet = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
+            return []
+        }
+        let matches = deviceSet.compactMap { device -> EnumeratedHIDDevice? in
+            let info = readInterfaceInfo(from: device)
+            guard RazerDeviceProfile.matchesCommandInterface(info) else { return nil }
+            return EnumeratedHIDDevice(manager: manager, device: device, info: info)
+        }
+        return matches.sorted { interfaceSortOrder($0.info, $1.info) }
+    }
+
+    /// Product IDs for VID `0x1532`, without opening any interface.
+    public static func razerProductIDs() -> [UInt32] {
+        let ids = Set(enumerateAll(includeAll: true).filter { $0.vendorID == RazerDeviceProfile.vendorID }.map(\.productID))
+        return ids.sorted()
+    }
+
     public static func filterInterfaces(_ interfaces: [HIDInterfaceInfo], includeAll: Bool) -> [HIDInterfaceInfo] {
         if includeAll {
             return interfaces

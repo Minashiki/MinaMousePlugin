@@ -14,7 +14,7 @@ public final class MouseStore {
         didSet { persistSelection() }
     }
 
-    private let session: LogitechDeviceSession
+    private let session: any MouseDeviceSession
     private let defaults: any KeyValueStore
     private let lowBatteryNotifier: any LowBatteryNotifying
     private var lowBatteryAlerts = LowBatteryAlerts()
@@ -30,7 +30,7 @@ public final class MouseStore {
     private static let selectionKey = "MinaMouse.selectedDeviceID"
 
     public init(
-        session: LogitechDeviceSession,
+        session: any MouseDeviceSession,
         defaults: any KeyValueStore,
         lowBatteryNotifier: any LowBatteryNotifying = SilentLowBatteryNotifier()
     ) {
@@ -119,8 +119,8 @@ public final class MouseStore {
     public func selectDPISlot(_ index: Int, deviceID: String) async {
         guard !isWriting else { return }
         guard let device = devices.first(where: { $0.id == deviceID }) else { return }
-        guard device.mode == .onboard else {
-            setLocalError(deviceID, "只有板载模式可以切换档位")
+        guard device.dpiControl == .slots else {
+            setLocalError(deviceID, device.vendor == .razer ? "这台鼠标不支持切换档位" : "只有板载模式可以切换档位")
             return
         }
         isWriting = true
@@ -145,8 +145,8 @@ public final class MouseStore {
     public func setDPI(_ value: Int, deviceID: String) async {
         guard !isWriting else { return }
         guard let device = devices.first(where: { $0.id == deviceID }) else { return }
-        guard device.mode == .host else {
-            setLocalError(deviceID, "当前是板载模式，不能直接设置 DPI")
+        guard device.dpiControl == .slider else {
+            setLocalError(deviceID, device.vendor == .razer ? "这台鼠标不能直接设置 DPI" : "当前是板载模式，不能直接设置 DPI")
             return
         }
         let snapped = DPISnapping.snap(value, ranges: device.dpi?.rangesX ?? [])

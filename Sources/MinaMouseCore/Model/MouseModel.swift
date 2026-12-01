@@ -2,6 +2,7 @@ import Foundation
 
 public enum MouseVendor: String, Codable, Sendable, Equatable {
     case logitech
+    case razer
 }
 
 public enum MouseConnection: String, Codable, Sendable, Equatable {
@@ -139,6 +140,30 @@ public struct DPIState: Codable, Sendable, Equatable {
         self.supportsLOD = supportsLOD
         self.onboardMode = onboardMode
         self.onboardModeRaw = onboardModeRaw
+    }
+}
+
+/// One entry from a Razer DPI stage list (`0x04/0x86`). Display only.
+public struct DPIStage: Codable, Sendable, Equatable {
+    public let index: Int
+    public let x: Int
+    public let y: Int
+
+    public init(index: Int, x: Int, y: Int) {
+        self.index = index
+        self.x = x
+        self.y = y
+    }
+}
+
+/// Read-only stage list. `activeIndex` is the stage number the mouse reported.
+public struct DPIStageList: Codable, Sendable, Equatable {
+    public let activeIndex: Int
+    public let stages: [DPIStage]
+
+    public init(activeIndex: Int, stages: [DPIStage]) {
+        self.activeIndex = activeIndex
+        self.stages = stages
     }
 }
 

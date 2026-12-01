@@ -108,7 +108,7 @@ private struct DevicePanelCard: View {
                 dpiTile
             }
             .fixedSize(horizontal: false, vertical: true)
-            if device.mode == .onboard {
+            if device.dpiControl == .slots {
                 DPISlotPicker(
                     selection: device.dpiIndex.map { Int($0.index) },
                     enabled: !store.isWriting && device.link == .online,
@@ -117,10 +117,16 @@ private struct DevicePanelCard: View {
                 ) { index in
                     Task { await store.selectDPISlot(index, deviceID: device.id) }
                 }
-            } else if device.mode == .host {
+            } else if device.dpiControl == .slider {
                 Button("调整 DPI…", action: onAdjust)
                     .buttonStyle(.glass)
                     .frame(maxWidth: .infinity)
+                if device.vendor == .razer {
+                    Text(DeviceCopy.razerDPIFooter)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let error = device.lastError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -194,6 +200,9 @@ private struct DevicePanelCard: View {
     }
 
     private var slotCaption: String {
+        if device.vendor == .razer {
+            return device.dpiControl == .slider ? "临时设置" : " "
+        }
         switch device.mode {
         case .onboard:
             if let index = device.dpiIndex?.index {

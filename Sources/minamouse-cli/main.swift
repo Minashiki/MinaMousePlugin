@@ -358,6 +358,13 @@ private func selectDevice(
 }
 
 private func runDevices(json: Bool, verbose: Bool) -> Int32 {
+    if HIDDeviceEnumerator.findRazerCommandInterfaces().isEmpty {
+        return runLogitechDevices(json: json, verbose: verbose)
+    }
+    return runMixedDevices(json: json, verbose: verbose)
+}
+
+private func runLogitechDevices(json: Bool, verbose: Bool) -> Int32 {
     do {
         let (report, opened) = try discoverLogitechDevices(verbose: verbose)
         defer { close(opened) }
@@ -392,36 +399,47 @@ private func runDevices(json: Bool, verbose: Bool) -> Int32 {
 }
 
 private func runBattery(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
-    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
-        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
-        let battery = try driver.readBattery()
-        if json {
-            let payload = BatteryReport(device: found.device, battery: battery)
-            print(try encodeJSON(payload))
-        } else {
-            print("Device: \(found.device.id) (\(found.device.modelName ?? "unknown"))")
-            if let percentage = battery.percentage {
-                print("Battery: \(percentage)%")
-            } else {
-                print("Battery: (no percentage; level \(battery.level.rawValue))")
-            }
-            print("Level: \(battery.level.rawValue) (bits \(HexFormat.hex8(UInt8(battery.levelBits))))")
-            print("Charging: \(battery.charging.rawValue)")
-            print("External power: \(battery.externalPower ? "yes" : "no")")
-            print("Read at: \(formatUTC(battery.readAt))")
+    runSelecting(deviceID: deviceID, verbose: verbose) { endpoint in
+        switch endpoint {
+        case let .logitech(found):
+            let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+            let battery = try driver.readBattery()
+            try printBattery(device: found.device, battery: battery, json: json)
+        case let .razer(live):
+            let driver = try makeRazerDriver(live, verbose: verbose)
+            let battery = try driver.readBattery()
+            try printBattery(
+                device: RazerIdentity.mouseDevice(info: live.info, online: true),
+                battery: battery,
+                json: json
+            )
         }
         return 0
     }
 }
 
 private func runDPIGet(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
-    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
-        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
-        let dpi = try driver.readDPI()
-        if json {
-            print(try encodeJSON(DPIReport(device: found.device, dpi: dpi)))
-        } else {
-            printDPI(device: found.device, dpi: dpi)
+    runSelecting(deviceID: deviceID, verbose: verbose) { endpoint in
+        switch endpoint {
+        case let .logitech(found):
+            let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+            let dpi = try driver.readDPI()
+            if json {
+                print(try encodeJSON(DPIReport(device: found.device, dpi: dpi)))
+            } else {
+                printDPI(device: found.device, dpi: dpi)
+            }
+        case let .razer(live):
+            let driver = try makeRazerDriver(live, verbose: verbose)
+            let device = RazerIdentity.mouseDevice(info: live.info, online: true)
+            let dpi = try driver.readDPI()
+            let stages = driver.readDPIStages()
+            if json {
+                print(try encodeJSON(RazerDPIReport(device: device, dpi: dpi, stages: stages)))
+            } else {
+                printDPI(device: device, dpi: dpi)
+                printStages(stages)
+            }
         }
         return 0
     }
@@ -444,14 +462,24 @@ private func runOnboard(deviceID: String?, dumpDir: String?, json: Bool, verbose
 }
 
 private func runDPISet(value: Int, deviceID: String?, dryRun: Bool, json: Bool, verbose: Bool) -> Int32 {
-    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
-        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
-        let result = try dryRun ? driver.previewSetDPI(value) : driver.setDPI(value)
+    runSelecting(deviceID: deviceID, verbose: verbose) { endpoint in
+        let device: MouseDevice
+        let result: DPISetResult
+        switch endpoint {
+        case let .logitech(found):
+            let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+            result = try dryRun ? driver.previewSetDPI(value) : driver.setDPI(value)
+            device = found.device
+        case let .razer(live):
+            let driver = try makeRazerDriver(live, verbose: verbose)
+            result = try dryRun ? driver.previewSetDPI(value, permit: true) : driver.setDPI(value, permit: true)
+            device = RazerIdentity.mouseDevice(info: live.info, online: true)
+        }
         if json {
-            print(try encodeJSON(DPISetReport(device: found.device, result: result)))
+            print(try encodeJSON(DPISetReport(device: device, result: result)))
         } else {
             let readback = result.readbackX.map(String.init) ?? "(not sent)"
-            print("Device: \(found.device.id) (\(found.device.modelName ?? "unknown"))")
+            print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
             print("DPI \(result.previousX) → \(result.requested) → \(readback)")
             if let previousY = result.previousY {
                 let readbackY = result.readbackY.map(String.init) ?? "(not sent)"
@@ -461,25 +489,47 @@ private func runDPISet(value: Int, deviceID: String?, dryRun: Bool, json: Bool, 
                 print("Request (not transmitted): \(result.requestHex)")
             }
         }
-        return 0
+        let code = CLIExitCode.code(for: result, vendor: device.vendor)
+        if code == CLIExitCode.readbackMismatch {
+            printStderr(
+                "读回的 DPI 是 \(result.readbackX.map(String.init) ?? "?") x "
+                    + "\(result.readbackY.map(String.init) ?? "?")，请求的是 \(result.requested)"
+            )
+        }
+        return code
     }
 }
 
 private func runDPIIndexGet(deviceID: String?, json: Bool, verbose: Bool) -> Int32 {
-    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
-        let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
-        let state = try driver.readDPIIndex()
-        if json {
-            print(try encodeJSON(DPIIndexReport(device: found.device, state: state)))
-        } else {
-            printDPIIndex(device: found.device, state: state)
+    runSelecting(deviceID: deviceID, verbose: verbose) { endpoint in
+        switch endpoint {
+        case let .logitech(found):
+            try VendorCommandPolicy.assertSupportsDPIIndex(vendor: found.device.vendor)
+            let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
+            let state = try driver.readDPIIndex()
+            if json {
+                print(try encodeJSON(DPIIndexReport(device: found.device, state: state)))
+            } else {
+                printDPIIndex(device: found.device, state: state)
+            }
+        case .razer:
+            try VendorCommandPolicy.assertSupportsDPIIndex(vendor: .razer)
         }
         return 0
     }
 }
 
 private func runDPIIndexSet(index: Int, deviceID: String?, dryRun: Bool, json: Bool, verbose: Bool) -> Int32 {
-    runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+    runSelecting(deviceID: deviceID, verbose: verbose) { endpoint in
+        let found: DiscoveredLogitechDevice
+        switch endpoint {
+        case let .logitech(device):
+            try VendorCommandPolicy.assertSupportsDPIIndex(vendor: device.device.vendor)
+            found = device
+        case .razer:
+            try VendorCommandPolicy.assertSupportsDPIIndex(vendor: .razer)
+            return 0
+        }
         let driver = LogitechMouseDriver(client: found.client, devIdx: found.devIdx, device: found.device)
         let result = try dryRun ? driver.previewSetDPIIndex(index) : driver.setDPIIndex(index)
         if json {
@@ -523,6 +573,12 @@ private struct BatteryReport: Codable {
 private struct DPIReport: Codable {
     let device: MouseDevice
     let dpi: DPIState
+}
+
+private struct RazerDPIReport: Codable {
+    let device: MouseDevice
+    let dpi: DPIState
+    let stages: DPIStageList?
 }
 
 private struct DPISetReport: Codable {
@@ -751,6 +807,375 @@ private func formatRanges(_ ranges: [DPIRangeSegment]) -> String {
     }.joined(separator: ", ")
 }
 
+private enum LiveEndpoint {
+    case logitech(DiscoveredLogitechDevice)
+    case razer(RazerLiveDevice)
+}
+
+private func razerLogger(_ verbose: Bool) -> ((String) -> Void)? {
+    guard verbose else { return nil }
+    return { message in
+        printStderr("[verbose] \(message)")
+    }
+}
+
+private func makeRazerDriver(_ live: RazerLiveDevice, verbose: Bool) throws -> RazerMouseDriver {
+    try live.makeDriver(verboseLog: razerLogger(verbose))
+}
+
+private func printBattery(device: MouseDevice, battery: BatteryState, json: Bool) throws {
+    if json {
+        print(try encodeJSON(BatteryReport(device: device, battery: battery)))
+        return
+    }
+    print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+    if let percentage = battery.percentage {
+        print("Battery: \(percentage)%")
+    } else {
+        print("Battery: (no percentage; level \(battery.level.rawValue))")
+    }
+    print("Level: \(battery.level.rawValue) (bits \(HexFormat.hex8(UInt8(battery.levelBits))))")
+    print("Charging: \(battery.charging.rawValue)")
+    print("External power: \(battery.externalPower ? "yes" : "no")")
+    print("Read at: \(formatUTC(battery.readAt))")
+    if device.vendor == .razer {
+        print("Raw: \(battery.percentageRaw)/255")
+    }
+}
+
+private func printStages(_ stages: DPIStageList?) {
+    guard let stages, !stages.stages.isEmpty else {
+        print("DPI stages: (not reported)")
+        return
+    }
+    let text = stages.stages.map { stage in
+        let value = stage.x == stage.y ? "\(stage.x)" : "\(stage.x)x\(stage.y)"
+        if stage.index == stages.activeIndex {
+            return "\(value) (current)"
+        }
+        return value
+    }.joined(separator: ", ")
+    print("DPI stages (read-only): \(text)")
+}
+
+private func runSelecting(
+    deviceID: String?,
+    verbose: Bool,
+    body: (LiveEndpoint) throws -> Int32
+) -> Int32 {
+    if HIDDeviceEnumerator.findRazerCommandInterfaces().isEmpty {
+        return runOnDevice(deviceID: deviceID, verbose: verbose) { found in
+            try body(.logitech(found))
+        }
+    }
+    do {
+        let logger = razerLogger(verbose)
+        var logitechOpened: [OpenedLogitechInterface] = []
+        var logitechReport = LogitechDiscoveryReport(devices: [], sawTimeout: false)
+        var failures: [String] = []
+        do {
+            let found = try discoverLogitechDevices(verbose: verbose)
+            logitechReport = found.report
+            logitechOpened = found.opened
+            failures.append(contentsOf: found.report.failures)
+        } catch let error as CLICommandError {
+            switch error {
+            case .deviceNotFound:
+                break
+            case let .openFailed(message):
+                failures.append(message)
+            case .noResponse, .ambiguousDevice:
+                throw error
+            }
+        }
+        defer { close(logitechOpened) }
+        let razerReport = IOKitRazerSupply().openReport(verboseLog: logger)
+        defer {
+            for device in razerReport.devices {
+                device.close()
+            }
+        }
+        for failure in razerReport.failures {
+            failures.append(failure.message)
+        }
+
+        var endpoints: [LiveEndpoint] = logitechReport.devices.map { .logitech($0) }
+        var razerTimeout = false
+        var timedOutIDs: Set<String> = []
+        for device in razerReport.devices {
+            do {
+                let driver = try makeRazerDriver(device, verbose: verbose)
+                _ = try driver.readFirmware()
+                endpoints.append(.razer(device))
+            } catch let error as RazerError {
+                if case .timeout = error {
+                    razerTimeout = true
+                    timedOutIDs.insert(device.id)
+                } else {
+                    failures.append(error.localizedDescription)
+                }
+            } catch {
+                failures.append(error.localizedDescription)
+            }
+        }
+
+        if let deviceID, let failure = razerReport.failures.first(where: { $0.deviceID == deviceID }) {
+            throw CLICommandError.openFailed(failure.message)
+        }
+
+        let ids = endpoints.map { endpoint -> String in
+            switch endpoint {
+            case let .logitech(found):
+                return found.device.id
+            case let .razer(device):
+                return device.id
+            }
+        }
+        if ids.isEmpty {
+            if logitechReport.sawTimeout || razerTimeout {
+                throw CLICommandError.noResponse(
+                    "No device responded. The mouse may be asleep; move it and retry."
+                )
+            }
+            if !failures.isEmpty {
+                throw CLICommandError.openFailed(failures.joined(separator: "; "))
+            }
+            throw CLICommandError.deviceNotFound("No online mouse found.")
+        }
+        let index = try DeviceSelector.select(
+            ids: ids,
+            requestedID: deviceID,
+            sawTimeout: logitechReport.sawTimeout || razerTimeout,
+            failureMessage: failures.isEmpty ? nil : failures.joined(separator: "; "),
+            timedOutIDs: timedOutIDs
+        )
+        return try body(endpoints[index])
+    } catch {
+        if let hidpp = error as? HIDPPError, case .deviceRejectedWrite = hidpp {
+            printStderr(hidpp.localizedDescription)
+            return CLIExitCode.deviceRejected
+        }
+        printStderr("Error: \(error.localizedDescription)")
+        return CLIExitCode.code(for: error)
+    }
+}
+
+private func runMixedDevices(json: Bool, verbose: Bool) -> Int32 {
+    let logger = razerLogger(verbose)
+    var logitechOpened: [OpenedLogitechInterface] = []
+    var logitechReport = LogitechDiscoveryReport(devices: [], sawTimeout: false)
+    var failures: [String] = []
+    do {
+        let found = try discoverLogitechDevices(verbose: verbose)
+        logitechReport = found.report
+        logitechOpened = found.opened
+        failures.append(contentsOf: found.report.failures)
+    } catch let error as CLICommandError {
+        switch error {
+        case .deviceNotFound:
+            break
+        case let .openFailed(message):
+            failures.append(message)
+        case .noResponse, .ambiguousDevice:
+            printStderr("Error: \(error.localizedDescription)")
+            return CLIExitCode.code(for: error)
+        }
+    } catch {
+        failures.append(error.localizedDescription)
+    }
+    defer { close(logitechOpened) }
+    let razerReport = IOKitRazerSupply().openReport(verboseLog: logger)
+    defer {
+        for device in razerReport.devices {
+            device.close()
+        }
+    }
+    for failure in razerReport.failures {
+        failures.append(failure.message)
+    }
+
+    var devices = logitechReport.devices.map(\.device)
+    var razerTimeout = false
+    for live in razerReport.devices {
+        do {
+            let driver = try makeRazerDriver(live, verbose: verbose)
+            _ = try driver.readFirmware()
+            devices.append(RazerIdentity.mouseDevice(info: live.info, online: true))
+        } catch let error as RazerError {
+            if case .timeout = error {
+                razerTimeout = true
+            } else {
+                failures.append(error.localizedDescription)
+            }
+        } catch {
+            failures.append(error.localizedDescription)
+        }
+    }
+    if devices.isEmpty {
+        if logitechReport.sawTimeout || razerTimeout {
+            printStderr("No device responded. The mouse may be asleep; move it and retry.")
+            return 3
+        }
+        if !failures.isEmpty {
+            printStderr(failures.joined(separator: "; "))
+            return 1
+        }
+        print("No online mouse found.")
+        return 2
+    }
+    if json {
+        do {
+            print(try encodeJSON(devices))
+        } catch {
+            printStderr("JSON encoding failed: \(error.localizedDescription)")
+            return 1
+        }
+        return 0
+    }
+    print("Devices (\(devices.count)):")
+    for (index, device) in devices.enumerated() {
+        print("[\(index + 1)] \(device.id)")
+        print("    vendor=\(device.vendor.rawValue)  model=\(device.modelName ?? "(unknown)")  "
+            + "connection=\(device.connection.rawValue)  online=\(device.online)")
+    }
+    return 0
+}
+
+private func printRazerProbeJSON(_ envelope: RazerProbeEnvelope) -> Int32? {
+    do {
+        print(try encodeJSON(envelope))
+        return nil
+    } catch {
+        printStderr("JSON encoding failed: \(error.localizedDescription)")
+        return 1
+    }
+}
+
+private func runProbeRazer(json: Bool, verbose: Bool) -> Int32 {
+    let logger = razerLogger(verbose)
+    let others = HIDDeviceEnumerator.razerProductIDs()
+        .filter { $0 != RazerDeviceProfile.viperV4ProWireless }
+        .map { String(format: "0x%04X", $0) }
+    let opened = IOKitRazerSupply().openReport(verboseLog: logger)
+    defer {
+        for device in opened.devices {
+            device.close()
+        }
+    }
+    if opened.devices.isEmpty {
+        if !opened.failures.isEmpty {
+            let message = opened.failures.map(\.message).joined(separator: "; ")
+            let first = opened.failures[0]
+            let envelope = RazerProbeEnvelope(
+                devices: [],
+                status: RazerProbeEnvelope.statusOpenFailed,
+                message: message,
+                openReturnName: first.name,
+                openReturnCode: HexFormat.hex32(first.code),
+                otherProductIDs: others
+            )
+            if json {
+                if let code = printRazerProbeJSON(envelope) { return code }
+            } else {
+                if !others.isEmpty {
+                    print("Other Razer PIDs (not opened): \(others.joined(separator: ", "))")
+                }
+                print(message)
+            }
+            return 1
+        }
+        let envelope = RazerProbeEnvelope(
+            devices: [],
+            status: RazerProbeEnvelope.statusNotFound,
+            message: "Razer Viper V4 Pro command interface: NOT FOUND",
+            otherProductIDs: others
+        )
+        if json {
+            if let code = printRazerProbeJSON(envelope) { return code }
+        } else {
+            if !others.isEmpty {
+                print("Other Razer PIDs (not opened): \(others.joined(separator: ", "))")
+            }
+            print("Razer Viper V4 Pro command interface: NOT FOUND")
+        }
+        return 2
+    }
+    var readings: [RazerProbeEnvelope.Reading] = []
+    var timedOut = false
+    var timeoutMessage = "Razer device did not respond. The mouse may be asleep."
+    for live in opened.devices {
+        do {
+            let driver = try makeRazerDriver(live, verbose: verbose)
+            let firmware = try driver.readFirmware()
+            let battery = try driver.readBattery()
+            let dpi = try driver.readDPI()
+            let stages = driver.readDPIStages()
+            readings.append(RazerProbeEnvelope.Reading(
+                device: RazerIdentity.mouseDevice(info: live.info, online: true),
+                firmware: firmware,
+                battery: battery,
+                dpi: dpi,
+                stages: stages,
+                otherProductIDs: others
+            ))
+        } catch let error as RazerError {
+            if case .timeout = error {
+                timedOut = true
+                timeoutMessage = error.localizedDescription
+                printStderr(error.localizedDescription)
+            } else {
+                printStderr("Error: \(error.localizedDescription)")
+                return CLIExitCode.code(for: error)
+            }
+        } catch {
+            printStderr("Error: \(error.localizedDescription)")
+            return CLIExitCode.code(for: error)
+        }
+    }
+    if readings.isEmpty {
+        if timedOut {
+            let envelope = RazerProbeEnvelope(
+                devices: [],
+                status: RazerProbeEnvelope.statusTimeout,
+                message: timeoutMessage,
+                otherProductIDs: others
+            )
+            if json, let code = printRazerProbeJSON(envelope) { return code }
+            return 3
+        }
+        return 1
+    }
+    let envelope = RazerProbeEnvelope(
+        devices: readings,
+        status: RazerProbeEnvelope.statusOK,
+        otherProductIDs: others
+    )
+    if json {
+        if let code = printRazerProbeJSON(envelope) { return code }
+        return 0
+    }
+    print("=== Razer Viper V4 Pro (Read-Only) ===")
+    for report in readings {
+        let device = report.device
+        print("Device: \(device.id) (\(device.modelName ?? "unknown"))")
+        print("PID: \(String(format: "0x%04X", RazerDeviceProfile.viperV4ProWireless))")
+        print("Firmware: \(report.firmware)")
+        if let percentage = report.battery.percentage {
+            print("Battery: \(percentage)% (raw \(report.battery.percentageRaw)/255)")
+        } else {
+            print("Battery: (no percentage)")
+        }
+        print("Charging: \(report.battery.charging.rawValue)")
+        let y = report.dpi.currentY.map(String.init) ?? "?"
+        print("DPI: \(report.dpi.currentX) x \(y)")
+        printStages(report.stages)
+    }
+    if !others.isEmpty {
+        print("Other Razer PIDs (not opened): \(others.joined(separator: ", "))")
+    }
+    return 0
+}
+
 // MARK: - Entry Point
 
 do {
@@ -766,6 +1191,8 @@ do {
         code = runDumpDescriptors(outDir: outDir, includeAll: includeAll, verbose: verbose)
     case let .probeLogitech(json, timeoutMs, verbose):
         code = runProbeLogitech(json: json, timeoutMs: timeoutMs, verbose: verbose)
+    case let .probeRazer(json, verbose):
+        code = runProbeRazer(json: json, verbose: verbose)
     case let .devices(json, verbose):
         code = runDevices(json: json, verbose: verbose)
     case let .battery(deviceID, json, verbose):

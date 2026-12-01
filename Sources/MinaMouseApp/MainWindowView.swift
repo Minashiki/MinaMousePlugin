@@ -242,7 +242,7 @@ private struct DeviceDetail: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
 
-                if device.mode == .onboard {
+                if device.dpiControl == .slots {
                     DPISlotPicker(
                         selection: device.dpiIndex.map { Int($0.index) },
                         enabled: !store.isWriting && device.link == .online,
@@ -251,9 +251,9 @@ private struct DeviceDetail: View {
                     ) { index in
                         Task { await store.selectDPISlot(index, deviceID: device.id) }
                     }
-                } else if device.mode == .host,
+                } else if device.dpiControl == .slider,
                           let ranges = device.dpi?.rangesX,
-                          let bounds = DPISnapping.bounds(ranges),
+                          let bounds = DPISnapping.sliderBounds(ranges),
                           bounds.lowerBound < bounds.upperBound {
                     HostDPIControl(
                         store: store,
@@ -263,6 +263,13 @@ private struct DeviceDetail: View {
                         enabled: !store.isWriting && device.link == .online
                     ) { value in
                         Task { await store.setDPI(value, deviceID: device.id) }
+                    }
+                    .id(device.id)
+                    if let stages = device.dpiStages, !stages.stages.isEmpty {
+                        Text(DeviceCopy.stageLine(stages))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -291,6 +298,9 @@ private struct DeviceDetail: View {
     /// The footer explains the control above it, so there is none while the
     /// mode is unknown and no control is shown.
     private var modeFooter: String? {
+        if device.vendor == .razer {
+            return device.dpiControl == .slider ? DeviceCopy.razerDPIFooter : nil
+        }
         switch device.mode {
         case .onboard: return DeviceCopy.onboardFooter
         case .host: return DeviceCopy.hostFooter
@@ -305,11 +315,13 @@ private struct DeviceDetail: View {
             VStack(alignment: .leading, spacing: 12) {
                 TileHeading(title: "设备信息", systemImage: "info.circle")
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 10) {
-                    infoRow("连接", DeviceCopy.connectionLabel(device.connection))
+                    infoRow("连接", DeviceCopy.connectionLabel(device.connection, vendor: device.vendor))
                     Divider()
-                    infoRow("协议", DeviceCopy.protocolLabel(device.protocolVersion))
-                    Divider()
-                    infoRow("模式", DeviceCopy.modeLabel(device.mode))
+                    infoRow("协议", DeviceCopy.protocolLabel(device.protocolVersion, vendor: device.vendor))
+                    if device.vendor != .razer {
+                        Divider()
+                        infoRow("模式", DeviceCopy.modeLabel(device.mode))
+                    }
                     Divider()
                     GridRow {
                         Text("设备 ID")
@@ -353,7 +365,7 @@ private struct HostDPIControl: View {
         HStack(spacing: 12) {
             Slider(
                 value: Binding(
-                    get: { Double(shown) },
+                    get: { Double(DPISnapping.sliderPosition(shown, ranges: ranges)) },
                     set: { newValue in
                         store.updateDPIDraft(
                             deviceID: deviceID,
@@ -395,6 +407,9 @@ private struct HostDPIControl: View {
             }
             .onSubmit(commitTyped)
             .disabled(!enabled)
+        }
+        .onDisappear {
+            _ = store.endDPIDrag(deviceID: deviceID)
         }
     }
 

@@ -6,6 +6,7 @@ public enum CLICommand: Equatable, Sendable {
     case list(includeAll: Bool, json: Bool, verbose: Bool)
     case dumpDescriptors(outDir: String, includeAll: Bool, verbose: Bool)
     case probeLogitech(json: Bool, timeoutMs: Int, verbose: Bool)
+    case probeRazer(json: Bool, verbose: Bool)
     case devices(json: Bool, verbose: Bool)
     case battery(deviceID: String?, json: Bool, verbose: Bool)
     case dpiGet(deviceID: String?, json: Bool, verbose: Bool)
@@ -82,6 +83,16 @@ public enum CLIExitCode {
         return success
     }
 
+    /// Logitech `dpi set` stays exit 0. A Razer read-back that misses X or Y is exit 7.
+    public static func code(for result: DPISetResult, vendor: MouseVendor) -> Int32 {
+        guard vendor == .razer, !result.dryRun else { return success }
+        guard let readbackX = result.readbackX, let readbackY = result.readbackY,
+              readbackX == result.requested, readbackY == result.requested else {
+            return readbackMismatch
+        }
+        return success
+    }
+
     public static func code(for error: Error) -> Int32 {
         if error is CLIParseError {
             return usage
@@ -92,6 +103,20 @@ public enum CLIExitCode {
             case .noResponse: return noResponse
             case .ambiguousDevice: return usage
             case .openFailed: return other
+            }
+        }
+        if let razer = error as? RazerError {
+            switch razer {
+            case .timeout:
+                return noResponse
+            case .disallowedCommand, .writeNotPermitted, .storeNotTemporary, .dpiNotRead,
+                 .unsupportedOperation, .dataSizeMismatch:
+                return rejected
+            case .dpiOutOfRange, .dpiAxesDiffer:
+                return invalidValue
+            case .unsupported, .busy, .commandFailed, .badCRC, .badLength, .unexpectedStatus,
+                 .responseMismatch, .transportFailure:
+                return other
             }
         }
         if let hidpp = error as? HIDPPError {
@@ -129,8 +154,14 @@ public enum DeviceSelector {
         ids: [String],
         requestedID: String?,
         sawTimeout: Bool,
-        failureMessage: String?
+        failureMessage: String?,
+        timedOutIDs: Set<String> = []
     ) throws -> Int {
+        if let requestedID, timedOutIDs.contains(requestedID) {
+            throw CLICommandError.noResponse(
+                "Device \(requestedID) did not respond. The mouse may be asleep; move it and retry."
+            )
+        }
         if let requestedID {
             if let index = ids.firstIndex(of: requestedID) {
                 return index
@@ -180,6 +211,63 @@ public enum CLICommandError: Error, LocalizedError, Equatable {
     }
 }
 
+/// `probe-razer --json` always uses this object. `devices` is an array for
+/// zero, one, or many readings. `status` is `ok`, `notFound`, `openFailed`, or `timeout`.
+public struct RazerProbeEnvelope: Codable, Equatable, Sendable {
+    public struct Reading: Codable, Equatable, Sendable {
+        public var device: MouseDevice
+        public var firmware: String
+        public var battery: BatteryState
+        public var dpi: DPIState
+        public var stages: DPIStageList?
+        public var otherProductIDs: [String]
+
+        public init(
+            device: MouseDevice,
+            firmware: String,
+            battery: BatteryState,
+            dpi: DPIState,
+            stages: DPIStageList?,
+            otherProductIDs: [String]
+        ) {
+            self.device = device
+            self.firmware = firmware
+            self.battery = battery
+            self.dpi = dpi
+            self.stages = stages
+            self.otherProductIDs = otherProductIDs
+        }
+    }
+
+    public static let statusOK = "ok"
+    public static let statusNotFound = "notFound"
+    public static let statusOpenFailed = "openFailed"
+    public static let statusTimeout = "timeout"
+
+    public var devices: [Reading]
+    public var status: String
+    public var message: String?
+    public var openReturnName: String?
+    public var openReturnCode: String?
+    public var otherProductIDs: [String]
+
+    public init(
+        devices: [Reading],
+        status: String,
+        message: String? = nil,
+        openReturnName: String? = nil,
+        openReturnCode: String? = nil,
+        otherProductIDs: [String]
+    ) {
+        self.devices = devices
+        self.status = status
+        self.message = message
+        self.openReturnName = openReturnName
+        self.openReturnCode = openReturnCode
+        self.otherProductIDs = otherProductIDs
+    }
+}
+
 public enum CLIParser {
     public static let helpText = """
     Usage: minamouse-cli <subcommand> [options]
@@ -197,9 +285,17 @@ public enum CLIParser {
           Read-only HID++ probe of the first Logitech vendor interface
           (VID 0x046D, UsagePage 0xFF00). Default timeout is 1000 ms.
 
+      probe-razer [--json] [--verbose]
+          Read-only probe of a Razer Viper V4 Pro on the 0x000C:0x0001 interface
+          (VID 0x1532, PID 0x00E6). Prints the name, PID, firmware, battery,
+          charging state, current DPI, and DPI stages when the mouse reports them.
+          --json always prints one object. Readings are in the "devices" array
+          (empty, one, or many). "status" is ok, notFound, openFailed, or timeout.
+
       devices [--json] [--verbose]
-          List online Logitech HID++ devices on every 0xFF00 interface.
-          Each interface is probed at devIdx 0x01-0x06 and 0xFF.
+          List online Logitech HID++ devices and a connected Razer Viper V4 Pro.
+          Logitech interfaces are probed at devIdx 0x01-0x06 and 0xFF.
+          When no Razer command interface is present, the Logitech listing is unchanged.
 
       battery [--device <id>] [--json] [--verbose]
           Read battery percentage, level, and charging status.
@@ -211,9 +307,12 @@ public enum CLIParser {
       dpi set <value> [--device <id>] [--dry-run] [--json] [--verbose]
           Read the current DPI, check the range and step, then write a temporary value
           and read it back. --dry-run prints the request and does not send it.
+          On a Razer mouse, exit code 7 means the read-back X or Y differs from
+          the requested value. The Logitech path does not use that check.
 
       dpi index get [--device <id>] [--json] [--verbose]
           Read onboard mode, the current DPI slot index, and the current DPI.
+          A Razer device does not support this command (exit code 4).
 
       dpi index set <0-4> [--device <id>] [--dry-run] [--json] [--verbose]
           Switch the current onboard DPI slot with 0x8100 fn12.
@@ -236,7 +335,8 @@ public enum CLIParser {
       4   whitelist or write gate rejected the request
       5   target value is not legal for this device
       6   the device rejected a write
-      7   the DPI index read back after a write does not match the request
+      7   the value read back after a write does not match the request
+          (Logitech DPI index, or Razer DPI X or Y)
       64  usage error
     """
 
@@ -262,6 +362,8 @@ public enum CLIParser {
             return try parseDump(rest)
         case "probe-logitech":
             return try parseProbe(rest)
+        case "probe-razer":
+            return try parseProbeRazer(rest)
         case "devices":
             return try parseDevices(rest)
         case "battery":
@@ -367,6 +469,25 @@ public enum CLIParser {
             i += 1
         }
         return .probeLogitech(json: json, timeoutMs: timeoutMs, verbose: verbose)
+    }
+
+    private static func parseProbeRazer(_ rest: [String]) throws -> CLICommand {
+        var json = false
+        var verbose = false
+        for arg in rest {
+            switch arg {
+            case "--json":
+                json = true
+            case "--verbose":
+                verbose = true
+            default:
+                if arg.hasPrefix("-") {
+                    throw CLIParseError.unknownOption(arg)
+                }
+                throw CLIParseError.unexpectedArgument(arg)
+            }
+        }
+        return .probeRazer(json: json, verbose: verbose)
     }
 
     private static func parseDevices(_ rest: [String]) throws -> CLICommand {
@@ -556,5 +677,14 @@ public enum CLIParser {
             throw missingValue
         }
         return flags
+    }
+}
+
+public enum VendorCommandPolicy {
+    /// Logitech onboard-slot commands. A Razer mouse gets exit code 4.
+    public static func assertSupportsDPIIndex(vendor: MouseVendor) throws {
+        if vendor == .razer {
+            throw RazerError.unsupportedOperation("档位切换")
+        }
     }
 }
