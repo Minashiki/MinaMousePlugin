@@ -1,65 +1,80 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="250" viewBox="0 0 960 250" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="320" viewBox="0 0 960 320" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif">
   <title>MinaMouse 工作原理</title>
   <defs>
     <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#5AA2FF"/>
       <stop offset="1" stop-color="#2D63E0"/>
     </linearGradient>
-    <clipPath id="c1"><rect x="10" y="40" width="180" height="120" rx="18"/></clipPath>
-    <clipPath id="c2"><rect x="240" y="40" width="180" height="120" rx="18"/></clipPath>
-    <clipPath id="c3"><rect x="470" y="40" width="180" height="120" rx="18"/></clipPath>
-    <clipPath id="c4"><rect x="770" y="40" width="180" height="120" rx="18"/></clipPath>
+    <clipPath id="c1"><rect x="10" y="70" width="180" height="120" rx="18"/></clipPath>
+    <clipPath id="c2"><rect x="240" y="70" width="180" height="120" rx="18"/></clipPath>
+    <clipPath id="c3"><rect x="470" y="70" width="180" height="120" rx="18"/></clipPath>
+    <clipPath id="c4"><rect x="770" y="20" width="180" height="100" rx="18"/></clipPath>
+    <clipPath id="c5"><rect x="770" y="140" width="180" height="100" rx="18"/></clipPath>
   </defs>
 
   <!-- Cards carry their own white background, so they read on light and dark pages.
        The blue strip is clipped to each card's rounded corners. -->
-  <rect x="10" y="40" width="180" height="120" rx="18" fill="#FFFFFF"/>
-  <rect x="10" y="40" width="180" height="6" fill="url(#blue)" clip-path="url(#c1)"/>
-  <rect x="10" y="40" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
-  <text x="100" y="86" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">菜单栏 · 主窗口</text>
-  <text x="100" y="112" text-anchor="middle" font-size="13" fill="#59636E">SwiftUI · Liquid Glass</text>
-  <text x="100" y="134" text-anchor="middle" font-size="13" fill="#59636E">电量、DPI、档位</text>
+  <rect x="10" y="70" width="180" height="120" rx="18" fill="#FFFFFF"/>
+  <rect x="10" y="70" width="180" height="6" fill="url(#blue)" clip-path="url(#c1)"/>
+  <rect x="10" y="70" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <text x="100" y="116" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">菜单栏 · 主窗口</text>
+  <text x="100" y="142" text-anchor="middle" font-size="13" fill="#59636E">SwiftUI · Liquid Glass</text>
+  <text x="100" y="164" text-anchor="middle" font-size="13" fill="#59636E">电量、DPI、档位</text>
 
-  <rect x="240" y="40" width="180" height="120" rx="18" fill="#FFFFFF"/>
-  <rect x="240" y="40" width="180" height="6" fill="url(#blue)" clip-path="url(#c2)"/>
-  <rect x="240" y="40" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
-  <text x="330" y="86" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">MouseStore</text>
-  <text x="330" y="112" text-anchor="middle" font-size="13" fill="#59636E">界面状态</text>
-  <text x="330" y="134" text-anchor="middle" font-size="13" fill="#59636E">低电量提醒 · 偏好设置</text>
+  <rect x="240" y="70" width="180" height="120" rx="18" fill="#FFFFFF"/>
+  <rect x="240" y="70" width="180" height="6" fill="url(#blue)" clip-path="url(#c2)"/>
+  <rect x="240" y="70" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <text x="330" y="116" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">MouseStore</text>
+  <text x="330" y="142" text-anchor="middle" font-size="13" fill="#59636E">界面状态</text>
+  <text x="330" y="164" text-anchor="middle" font-size="13" fill="#59636E">低电量提醒 · 偏好设置</text>
 
-  <rect x="470" y="40" width="180" height="120" rx="18" fill="#FFFFFF"/>
-  <rect x="470" y="40" width="180" height="6" fill="url(#blue)" clip-path="url(#c3)"/>
-  <rect x="470" y="40" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
-  <text x="560" y="86" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">设备会话</text>
-  <text x="560" y="112" text-anchor="middle" font-size="13" fill="#59636E">串行 HID 线程</text>
-  <text x="560" y="134" text-anchor="middle" font-size="13" fill="#59636E">热插拔 · 定时读电量</text>
+  <rect x="470" y="70" width="180" height="120" rx="18" fill="#FFFFFF"/>
+  <rect x="470" y="70" width="180" height="6" fill="url(#blue)" clip-path="url(#c3)"/>
+  <rect x="470" y="70" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <text x="560" y="116" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">设备会话</text>
+  <text x="560" y="142" text-anchor="middle" font-size="13" fill="#59636E">每个厂商一条 HID 线程</text>
+  <text x="560" y="164" text-anchor="middle" font-size="13" fill="#59636E">热插拔 · 定时读电量</text>
 
-  <rect x="770" y="40" width="180" height="120" rx="18" fill="#FFFFFF"/>
-  <rect x="770" y="40" width="180" height="6" fill="url(#blue)" clip-path="url(#c4)"/>
-  <rect x="770" y="40" width="180" height="120" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
-  <!-- Small mouse glyph, same style as the app icon. -->
-  <rect x="848" y="62" width="24" height="34" rx="12" fill="#FFFFFF" stroke="url(#blue)" stroke-width="3"/>
-  <rect x="858" y="68" width="4" height="9" rx="2" fill="url(#blue)"/>
-  <text x="860" y="124" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">罗技鼠标</text>
-  <text x="860" y="146" text-anchor="middle" font-size="13" fill="#59636E">Lightspeed 接收器</text>
+  <!-- Logitech mouse card. Small mouse glyph, same style as the app icon. -->
+  <rect x="770" y="20" width="180" height="100" rx="18" fill="#FFFFFF"/>
+  <rect x="770" y="20" width="180" height="6" fill="url(#blue)" clip-path="url(#c4)"/>
+  <rect x="770" y="20" width="180" height="100" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <rect x="792" y="52" width="20" height="30" rx="10" fill="#FFFFFF" stroke="url(#blue)" stroke-width="3"/>
+  <rect x="800" y="57" width="4" height="8" rx="2" fill="url(#blue)"/>
+  <text x="880" y="66" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">罗技鼠标</text>
+  <text x="880" y="90" text-anchor="middle" font-size="13" fill="#59636E">Lightspeed 接收器</text>
+
+  <!-- Razer mouse card. -->
+  <rect x="770" y="140" width="180" height="100" rx="18" fill="#FFFFFF"/>
+  <rect x="770" y="140" width="180" height="6" fill="url(#blue)" clip-path="url(#c5)"/>
+  <rect x="770" y="140" width="180" height="100" rx="18" fill="none" stroke="#D0D7DE" stroke-width="1.5"/>
+  <rect x="792" y="172" width="20" height="30" rx="10" fill="#FFFFFF" stroke="url(#blue)" stroke-width="3"/>
+  <rect x="800" y="177" width="4" height="8" rx="2" fill="url(#blue)"/>
+  <text x="880" y="186" text-anchor="middle" font-size="17" font-weight="600" fill="#1F2328">雷蛇鼠标</text>
+  <text x="880" y="210" text-anchor="middle" font-size="13" fill="#59636E">Viper V4 Pro</text>
 
   <!-- Two-way arrows, drawn as plain paths so every SVG renderer shows them. -->
   <g stroke="#8B949E" stroke-width="2" fill="none">
-    <line x1="200" y1="100" x2="230" y2="100"/>
-    <line x1="430" y1="100" x2="460" y2="100"/>
-    <line x1="660" y1="100" x2="760" y2="100"/>
+    <line x1="200" y1="130" x2="230" y2="130"/>
+    <line x1="430" y1="130" x2="460" y2="130"/>
+    <line x1="660" y1="130" x2="700" y2="130"/>
+    <line x1="700" y1="70" x2="700" y2="190"/>
+    <line x1="700" y1="70" x2="760" y2="70"/>
+    <line x1="700" y1="190" x2="760" y2="190"/>
   </g>
   <g fill="#8B949E">
-    <path d="M194,100 L203,95 L203,105 Z"/>
-    <path d="M236,100 L227,95 L227,105 Z"/>
-    <path d="M424,100 L433,95 L433,105 Z"/>
-    <path d="M466,100 L457,95 L457,105 Z"/>
-    <path d="M654,100 L663,95 L663,105 Z"/>
-    <path d="M766,100 L757,95 L757,105 Z"/>
+    <path d="M194,130 L203,125 L203,135 Z"/>
+    <path d="M236,130 L227,125 L227,135 Z"/>
+    <path d="M424,130 L433,125 L433,135 Z"/>
+    <path d="M466,130 L457,125 L457,135 Z"/>
+    <path d="M654,130 L663,125 L663,135 Z"/>
+    <path d="M766,70 L757,65 L757,75 Z"/>
+    <path d="M766,190 L757,185 L757,195 Z"/>
   </g>
-  <text x="710" y="88" text-anchor="middle" font-size="12" fill="#8B949E">HID++ 2.0</text>
-  <text x="710" y="122" text-anchor="middle" font-size="12" fill="#8B949E">IOKit</text>
+  <text x="730" y="60" text-anchor="middle" font-size="12" fill="#8B949E">HID++ 2.0</text>
+  <text x="730" y="180" text-anchor="middle" font-size="12" fill="#8B949E">雷蛇报文</text>
+  <text x="680" y="122" text-anchor="middle" font-size="12" fill="#8B949E">IOKit</text>
 
-  <text x="480" y="200" text-anchor="middle" font-size="14" fill="#8B949E">平时只读：电量、DPI、在线状态。只有你点档位时，才会向鼠标发一条切档命令。</text>
-  <text x="480" y="224" text-anchor="middle" font-size="14" fill="#8B949E">不装内核扩展或驱动；数据只存在 UserDefaults。</text>
+  <text x="480" y="276" text-anchor="middle" font-size="14" fill="#8B949E">平时只读：电量、DPI、在线状态。只有你切换档位或调整 DPI 时，才会向鼠标发命令。</text>
+  <text x="480" y="300" text-anchor="middle" font-size="14" fill="#8B949E">雷蛇的 DPI 是临时设置，关机后恢复；不装内核扩展或驱动；数据只存在 UserDefaults。</text>
 </svg>
